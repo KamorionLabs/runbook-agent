@@ -1,0 +1,117 @@
+# eks or aks: selects the queue scaler, the object store and the sandbox runtime.
+profile: eks
+
+image:
+  repository: ""
+  # Prefer a digest; the tag is only used when digest is empty.
+  digest: ""
+  tag: ""
+  pullPolicy: IfNotPresent
+
+serviceAccount:
+  create: true
+  name: ""
+  # EKS Pod Identity needs no annotation (the association names the service account).
+  # AKS workload identity: azure.workload.identity/client-id: <client id>
+  annotations: {}
+
+# Queue: on eks {url, region}; on aks {namespace, name}.
+queue:
+  url: ""
+  namespace: ""
+  name: ""
+
+# Object store for claims, audit and pending runs: on eks {bucket, kmsKeyId}; on aks
+# {accountUrl, container}. kmsKeyId (key or alias ARN, optional): every object is written with
+# that key instead of the AWS managed aws/s3 key.
+storage:
+  bucket: ""
+  kmsKeyId: ""
+  accountUrl: ""
+  container: ""
+
+region: eu-central-1
+
+# Runbook repository, checked out at a pinned commit by an init container.
+runbooks:
+  repository: ""
+  branch: main
+  commitSha: ""
+  path: runbooks
+  # ssh: deploy key below. entra: https repository read with a token of the agent's Entra
+  # identity (agent.entra), no Git secret at all.
+  auth: ssh
+  # auth entra only: token scope, Azure DevOps when empty.
+  tokenScope: ""
+  # auth ssh only: Secret with an "ssh-privatekey" key, mounted in the init container only.
+  sshKeySecret: ""
+  # auth ssh only: ConfigMap with a "known_hosts" key.
+  knownHostsConfigMap: ""
+
+# Agent settings passed through to the configuration file (see docs/architecture-v2.md).
+agent:
+  approvals:
+    approve_tag: AgentApproved
+    reject_tag: AgentRejected
+    approver_ids: []
+  agent_actor_ids: []
+  max_run_seconds: 1800
+  # entra: {mode: aws-outbound-federation, tenant_id: ..., client_id: ...}
+  entra: {}
+  # freshservice: {base_url: https://<domain>.freshservice.com, statuses: {pending: 3}}
+  freshservice: {}
+  # azure_devops: {organization_url: https://dev.azure.com/<org>, reviewer_id: <id>}
+  azure_devops: {}
+  # Pull requests the agent may approve, whatever the forge. Empty: it never approves.
+  # Every non-empty list must match: authors (id or login), repositories and
+  # target_branches (shell patterns).
+  # pull_requests: {approve: {authors: [dev@example.com], target_branches: [main]}}
+  pull_requests: {}
+  # Read-only cloud and Kubernetes access. The agent's identity assumes each role; open the
+  # cloud APIs and cluster endpoints in networkPolicy.egress.
+  # cloud: {aws: {accounts: {int: {role_arn: arn:aws:iam::<account>:role/<read role>}}}}
+  cloud: {}
+  # kubernetes: {clusters: {int: {provider: eks, name: <cluster>, account: int}}}
+  kubernetes: {}
+
+# Secret holding the Freshservice API key (key "api-key"), mounted read-only.
+freshserviceApiKeySecret: ""
+
+# Model routes: {"default": alias, "routes": {alias: {...}}}. Never put credentials here.
+modelRoutes:
+  default: agent
+  routes: {}
+
+# Sandbox runtime. Empty means: isolated-sandbox on eks (Nitro Sandboxes),
+# kata-vm-isolation on aks (pod sandboxing). Set "none" to run without a sandbox.
+runtimeClassName: ""
+
+keda:
+  pollingInterval: 15
+  maxReplicaCount: 5
+  successfulJobsHistoryLimit: 20
+  failedJobsHistoryLimit: 20
+  # Who authenticates to the queue for scaling: keda (the operator's identity) or workload.
+  identityOwner: keda
+
+job:
+  # Margin above agent.max_run_seconds for start-up and audit.
+  deadlineMarginSeconds: 300
+  ttlSecondsAfterFinished: 3600
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    memory: 1Gi
+
+nodeSelector: {}
+tolerations: []
+
+networkPolicy:
+  enabled: true
+  # The agent gateway (models, Freshservice, Azure DevOps). Example:
+  # - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: agentgateway}}}]
+  #   ports: [{protocol: TCP, port: 8080}]
+  egress: []

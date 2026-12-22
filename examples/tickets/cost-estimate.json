@@ -1,0 +1,16 @@
+{
+  "provider": "fixture",
+  "object_type": "project_task",
+  "object_id": "DEMO-1",
+  "title": "Estimate monthly cost of an S3 archive in Frankfurt",
+  "tags": [
+    "FrontDevopsAuto",
+    "Digital"
+  ],
+  "updated_at": "2026-08-06T18:00:00Z",
+  "attributes": {
+    "region": "eu-central-1",
+    "storage_gib": 1024,
+    "storage_class": "STANDARD"
+  }
+}

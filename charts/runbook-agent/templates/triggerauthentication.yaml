@@ -1,0 +1,14 @@
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata:
+  name: {{ include "runbook-agent.fullname" . }}
+  labels:
+    {{- include "runbook-agent.labels" . | nindent 4 }}
+spec:
+  podIdentity:
+    {{- if eq .Values.profile "eks" }}
+    provider: aws
+    identityOwner: {{ .Values.keda.identityOwner }}
+    {{- else }}
+    provider: azure-workload
+    {{- end }}

@@ -1,0 +1,278 @@
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from runbook_agent.runtime.git_checkout import (
+    BoundedGitRunner,
+    GitCheckoutError,
+    PrivateGitCheckout,
+)
+
+
+class Runner:
+    def __init__(self, outputs: list[str]) -> None:
+        self.outputs = outputs
+        self.calls: list[tuple[tuple[str, ...], dict[str, str]]] = []
+        self.tree = ""
+
+    def run(self, args: tuple[str, ...], *, cwd: Path, env: dict[str, str]) -> str:
+        self.calls.append((args, env))
+        output = self.outputs.pop(0) if self.outputs else ""
+        if "ls-tree" in args:
+            self.tree = output
+        if "checkout" in args:
+            for line in self.tree.splitlines():
+                _, path = line.split("\t", maxsplit=1)
+                target = cwd / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("runbook")
+        return output
+
+
+def test_private_checkout_fetches_remote_tracking_ref_with_strict_ssh(tmp_path: Path) -> None:
+    key, known = tmp_path / "key", tmp_path / "known_hosts"
+    key.write_text("secret")
+    known.write_text("github.com ssh-ed25519 AAAA")
+    runner = Runner(
+        [
+            "",
+            "",
+            "",
+            "a" * 40,
+            "refs/remotes/origin/runtime\n",
+            f"100644 blob {'b' * 40} 12\texamples/runbooks/cost.md\n",
+            "",
+        ]
+    )
+    checkout = PrivateGitCheckout(
+        repository="git@github.com:KamorionLabs/runbooks.git",
+        ref="main",
+        expected_sha="a" * 40,
+        destination=tmp_path / "checkout",
+        ssh_key_file=key,
+        known_hosts_file=known,
+        runner=runner,
+    )
+
+    sha = checkout.fetch()
+
+    assert sha == "a" * 40
+    fetch, environment = runner.calls[2]
+    assert fetch[:3] == ("git", "--no-replace-objects", "fetch")
+    assert "--filter=blob:limit=1048576" in fetch
+    assert "StrictHostKeyChecking=yes" in environment["GIT_SSH_COMMAND"]
+    assert environment["GIT_ALLOW_PROTOCOL"] == "ssh"
+    assert environment["GIT_CONFIG_GLOBAL"] == "/dev/null"
+    assert environment["GIT_CONFIG_COUNT"] == "0"
+    assert "GIT_CONFIG_KEY_0" not in environment
+    assert "secret" not in repr(runner.calls)
+    assert runner.calls[-1][0] == (
+        "git",
+        "--no-replace-objects",
+        "checkout",
+        "--quiet",
+        "--detach",
+        "a" * 40,
+    )
+
+
+def test_private_checkout_rejects_non_full_sha_or_unpublished_ref(tmp_path: Path) -> None:
+    key, known = tmp_path / "key", tmp_path / "known"
+    key.write_text("x")
+    known.write_text("x")
+    checkout = PrivateGitCheckout(
+        repository="git@github.com:KamorionLabs/runbooks.git",
+        ref="main",
+        expected_sha="a" * 40,
+        destination=tmp_path / "checkout",
+        ssh_key_file=key,
+        known_hosts_file=known,
+        runner=Runner(["", "", "", "short"]),
+    )
+    with pytest.raises(GitCheckoutError, match="full commit"):
+        checkout.fetch()
+
+
+def test_bounded_runner_kills_descendant_after_leader_exits(tmp_path: Path) -> None:
+    pid_file = tmp_path / "child.pid"
+    script = tmp_path / "spawn.py"
+    script.write_text(
+        "import subprocess,sys\n"
+        "child=subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"open({str(pid_file)!r}, 'w').write(str(child.pid))\n"
+    )
+    runner = BoundedGitRunner(timeout_seconds=0.2)
+
+    with pytest.raises(GitCheckoutError, match="timeout"):
+        runner.run((sys.executable, str(script)), cwd=tmp_path, env=dict(os.environ))
+
+    child_pid = int(pid_file.read_text())
+    for _ in range(50):
+        try:
+            os.kill(child_pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.02)
+    else:
+        raise AssertionError("descendant process survived runner timeout")
+
+
+def test_private_checkout_materializes_pinned_tree_with_real_git(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "source"
+    remote = tmp_path / "remote.git"
+    source.mkdir()
+    subprocess.run(("git", "init", "--quiet"), cwd=source, check=True)
+    subprocess.run(("git", "config", "user.email", "test@example.invalid"), cwd=source, check=True)
+    subprocess.run(("git", "config", "user.name", "Test"), cwd=source, check=True)
+    runbook = source / "examples" / "runbooks" / "cost.md"
+    runbook.parent.mkdir(parents=True)
+    runbook.write_text("pinned runbook\n")
+    subprocess.run(("git", "add", "."), cwd=source, check=True)
+    subprocess.run(("git", "commit", "--quiet", "-m", "test"), cwd=source, check=True)
+    sha = subprocess.run(
+        ("git", "rev-parse", "HEAD"), cwd=source, check=True, capture_output=True, text=True
+    ).stdout.strip()
+    branch = subprocess.run(
+        ("git", "branch", "--show-current"),
+        cwd=source,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    subprocess.run(("git", "clone", "--quiet", "--bare", str(source), str(remote)), check=True)
+
+    repository = "git@github.com:KamorionLabs/runbooks.git"
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "2")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.file://{remote}/.insteadOf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", repository)
+    monkeypatch.setenv("GIT_CONFIG_KEY_1", "protocol.file.allow")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_1", "always")
+    key, known = tmp_path / "key", tmp_path / "known_hosts"
+    key.write_text("test")
+    known.write_text("github.com ssh-ed25519 AAAA")
+    destination = tmp_path / "checkout"
+
+    with pytest.raises(GitCheckoutError, match="Git command failed"):
+        PrivateGitCheckout(
+            repository=repository,
+            ref=branch,
+            expected_sha=sha,
+            destination=destination,
+            ssh_key_file=key,
+            known_hosts_file=known,
+        ).fetch()
+
+    assert not (destination / "examples" / "runbooks" / "cost.md").exists()
+
+
+def test_private_checkout_rejects_symlink_tree_entry(tmp_path: Path) -> None:
+    key = tmp_path / "key"
+    known_hosts = tmp_path / "known_hosts"
+    key.write_text("key")
+    known_hosts.write_text("github.com ssh-ed25519 AAAA")
+    sha = "a" * 40
+    runner = Runner(
+        [
+            "",
+            "",
+            "",
+            sha,
+            "refs/remotes/origin/runtime\n",
+            f"120000 blob {'b' * 40} 12\texamples/runbooks/escape.md\n",
+        ]
+    )
+
+    with pytest.raises(GitCheckoutError, match="tree is invalid"):
+        PrivateGitCheckout(
+            repository="git@github.com:KamorionLabs/private-runbooks.git",
+            ref="refs/heads/main",
+            expected_sha=sha,
+            destination=tmp_path / "checkout",
+            ssh_key_file=key,
+            known_hosts_file=known_hosts,
+            runner=runner,
+        ).fetch()
+
+
+def test_bearer_checkout_sends_the_token_as_a_header_over_https_only(tmp_path: Path) -> None:
+    runner = Runner(
+        [
+            "",
+            "",
+            "",
+            "a" * 40,
+            "refs/remotes/origin/runtime\n",
+            f"100644 blob {'b' * 40} 12\trunbooks/handle.md\n",
+            "",
+        ]
+    )
+    destination = tmp_path / "checkout"
+    destination.mkdir()
+    (destination / "stale.md").write_text("old")
+    repository = "https://dev.azure.com/org/project/_git/runbooks"
+
+    sha = PrivateGitCheckout(
+        repository=repository,
+        ref="refs/heads/main",
+        expected_sha="a" * 40,
+        destination=destination,
+        bearer_token=lambda: "entra-token",
+        runner=runner,
+    ).fetch()
+
+    assert sha == "a" * 40
+    assert destination.is_dir() and not (destination / "stale.md").exists()
+    fetch, environment = runner.calls[2]
+    assert environment["GIT_ALLOW_PROTOCOL"] == "https"
+    assert environment["GIT_CONFIG_KEY_0"] == "http.extraHeader"
+    assert environment["GIT_CONFIG_VALUE_0"] == "Authorization: Bearer entra-token"
+    assert environment["GIT_CONFIG_KEY_1"] == "http.followRedirects"
+    assert environment["GIT_CONFIG_VALUE_1"] == "false"
+    assert "GIT_SSH_COMMAND" not in environment
+    assert all("entra-token" not in " ".join(args) for args, _ in runner.calls)
+
+
+@pytest.mark.parametrize(
+    ("repository", "token"),
+    [
+        ("git@github.com:KamorionLabs/runbooks.git", "token"),
+        ("https://dev.azure.com/org/project/_git/runbooks", "two words"),
+        ("https://dev.azure.com/org/project/_git/runbooks", ""),
+    ],
+)
+def test_bearer_checkout_refuses_ssh_remotes_and_malformed_tokens(
+    tmp_path: Path, repository: str, token: str
+) -> None:
+    with pytest.raises(GitCheckoutError):
+        PrivateGitCheckout(
+            repository=repository,
+            ref="main",
+            expected_sha="a" * 40,
+            destination=tmp_path / "checkout",
+            bearer_token=lambda: token,
+            runner=Runner([]),
+        ).fetch()
+
+
+def test_checkout_needs_exactly_one_authentication(tmp_path: Path) -> None:
+    key, known = tmp_path / "key", tmp_path / "known"
+    key.write_text("x")
+    known.write_text("x")
+    for kwargs in (
+        {},
+        {"ssh_key_file": key, "known_hosts_file": known, "bearer_token": lambda: "t"},
+    ):
+        with pytest.raises(GitCheckoutError):
+            PrivateGitCheckout(
+                repository="https://dev.azure.com/org/project/_git/runbooks",
+                ref="main",
+                expected_sha="a" * 40,
+                destination=tmp_path / "checkout",
+                **kwargs,  # type: ignore[arg-type]
+            )

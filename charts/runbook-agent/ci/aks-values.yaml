@@ -1,0 +1,25 @@
+profile: aks
+image:
+  repository: registry.example.com/runbook-agent
+  tag: "0.2.0"
+serviceAccount:
+  annotations:
+    azure.workload.identity/client-id: "00000000-0000-0000-0000-000000000002"
+queue:
+  namespace: example
+  name: agent-events
+storage:
+  accountUrl: https://example.blob.core.windows.net
+  container: agent-state
+runbooks:
+  repository: git@example.com:org/runbooks.git
+  commitSha: "0123456789abcdef0123456789abcdef01234567"
+  sshKeySecret: runbooks-git
+  knownHostsConfigMap: runbooks-known-hosts
+agent:
+  agent_actor_ids: ["33333333-3333-3333-3333-333333333333"]
+  azure_devops: {organization_url: "https://dev.azure.com/example", reviewer_id: "33333333-3333-3333-3333-333333333333"}
+modelRoutes:
+  default: agent
+  routes:
+    agent: {provider: anthropic-foundry, model: claude-sonnet-5-5, auth: cloud-identity, resource: example-resource}

@@ -1,0 +1,201 @@
+{{- $fullname := include "runbook-agent.fullname" . -}}
+{{- $runtimeClass := include "runbook-agent.runtimeClassName" . -}}
+apiVersion: keda.sh/v1alpha1
+kind: ScaledJob
+metadata:
+  name: {{ $fullname }}
+  labels:
+    {{- include "runbook-agent.labels" . | nindent 4 }}
+spec:
+  pollingInterval: {{ .Values.keda.pollingInterval }}
+  maxReplicaCount: {{ .Values.keda.maxReplicaCount }}
+  successfulJobsHistoryLimit: {{ .Values.keda.successfulJobsHistoryLimit }}
+  failedJobsHistoryLimit: {{ .Values.keda.failedJobsHistoryLimit }}
+  triggers:
+    {{- if eq .Values.profile "eks" }}
+    - type: aws-sqs-queue
+      authenticationRef:
+        name: {{ $fullname }}
+      metadata:
+        queueURL: {{ .Values.queue.url | quote }}
+        queueLength: "1"
+        awsRegion: {{ .Values.region | quote }}
+    {{- else }}
+    - type: azure-servicebus
+      authenticationRef:
+        name: {{ $fullname }}
+      metadata:
+        namespace: {{ .Values.queue.namespace | quote }}
+        queueName: {{ .Values.queue.name | quote }}
+        messageCount: "1"
+    {{- end }}
+  jobTargetRef:
+    backoffLimit: 0
+    activeDeadlineSeconds: {{ add .Values.agent.max_run_seconds .Values.job.deadlineMarginSeconds }}
+    ttlSecondsAfterFinished: {{ .Values.job.ttlSecondsAfterFinished }}
+    template:
+      metadata:
+        labels:
+          {{- include "runbook-agent.selectorLabels" . | nindent 10 }}
+          app.kubernetes.io/component: agent
+          {{- if eq .Values.profile "aks" }}
+          azure.workload.identity/use: "true"
+          {{- end }}
+        annotations:
+          checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+      spec:
+        serviceAccountName: {{ include "runbook-agent.serviceAccountName" . }}
+        automountServiceAccountToken: false
+        restartPolicy: Never
+        {{- if $runtimeClass }}
+        runtimeClassName: {{ $runtimeClass }}
+        {{- end }}
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 65532
+          runAsGroup: 65532
+          fsGroup: 65532
+          seccompProfile:
+            type: RuntimeDefault
+        {{- with .Values.nodeSelector }}
+        nodeSelector:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
+        {{- with .Values.tolerations }}
+        tolerations:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
+        initContainers:
+          - name: checkout
+            image: {{ include "runbook-agent.image" . }}
+            imagePullPolicy: {{ .Values.image.pullPolicy }}
+            {{- if eq .Values.runbooks.auth "entra" }}
+            command: ["runbook-agent-checkout"]
+            env:
+              - name: RUNBOOK_AGENT_CONFIG
+                value: /etc/runbook-agent/config.json
+              - name: HOME
+                value: /tmp
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop: ["ALL"]
+            volumeMounts:
+              - name: runbooks
+                mountPath: /work/runbooks
+              - name: init-tmp
+                mountPath: /tmp
+              - name: config
+                mountPath: /etc/runbook-agent
+                readOnly: true
+            {{- else }}
+            command: ["/bin/sh", "-ec"]
+            args:
+              - |
+                install -m 600 /secrets/git/ssh-privatekey /tmp/git-key
+                export GIT_SSH_COMMAND="ssh -i /tmp/git-key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/secrets/known-hosts/known_hosts"
+                cd /work/runbooks
+                git init -q .
+                git remote add origin "$RUNBOOK_REPOSITORY"
+                git fetch -q origin "+refs/heads/$RUNBOOK_BRANCH:refs/remotes/origin/$RUNBOOK_BRANCH"
+                git -c advice.detachedHead=false checkout -q --detach "$RUNBOOK_COMMIT_SHA"
+                test "$(git rev-parse HEAD)" = "$RUNBOOK_COMMIT_SHA"
+                rm -f /tmp/git-key
+            env:
+              - name: HOME
+                value: /tmp
+              - name: RUNBOOK_REPOSITORY
+                value: {{ .Values.runbooks.repository | quote }}
+              - name: RUNBOOK_BRANCH
+                value: {{ .Values.runbooks.branch | quote }}
+              - name: RUNBOOK_COMMIT_SHA
+                value: {{ .Values.runbooks.commitSha | quote }}
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop: ["ALL"]
+            volumeMounts:
+              - name: runbooks
+                mountPath: /work/runbooks
+              - name: init-tmp
+                mountPath: /tmp
+              - name: git-key
+                mountPath: /secrets/git
+                readOnly: true
+              - name: known-hosts
+                mountPath: /secrets/known-hosts
+                readOnly: true
+            {{- end }}
+        containers:
+          - name: agent
+            image: {{ include "runbook-agent.image" . }}
+            imagePullPolicy: {{ .Values.image.pullPolicy }}
+            command: ["runbook-agent-handle"]
+            env:
+              - name: RUNBOOK_AGENT_CONFIG
+                value: /etc/runbook-agent/config.json
+              - name: HOME
+                value: /tmp
+            {{- with .Values.resources }}
+            resources:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop: ["ALL"]
+            volumeMounts:
+              - name: runbooks
+                mountPath: /work/runbooks
+                readOnly: true
+              - name: config
+                mountPath: /etc/runbook-agent
+                readOnly: true
+              - name: tmp
+                mountPath: /tmp
+              {{- if .Values.freshserviceApiKeySecret }}
+              - name: freshservice
+                mountPath: /var/run/secrets/freshservice
+                readOnly: true
+              {{- end }}
+        volumes:
+          - name: runbooks
+            emptyDir:
+              sizeLimit: 256Mi
+          - name: init-tmp
+            emptyDir:
+              medium: Memory
+              sizeLimit: 1Mi
+          - name: tmp
+            emptyDir:
+              sizeLimit: 256Mi
+          - name: config
+            configMap:
+              name: {{ $fullname }}
+          {{- if eq .Values.runbooks.auth "ssh" }}
+          - name: git-key
+            secret:
+              secretName: {{ .Values.runbooks.sshKeySecret }}
+              defaultMode: 0440
+              items:
+                - key: ssh-privatekey
+                  path: ssh-privatekey
+          - name: known-hosts
+            configMap:
+              name: {{ .Values.runbooks.knownHostsConfigMap }}
+              items:
+                - key: known_hosts
+                  path: known_hosts
+          {{- end }}
+          {{- if .Values.freshserviceApiKeySecret }}
+          - name: freshservice
+            secret:
+              secretName: {{ .Values.freshserviceApiKeySecret }}
+              defaultMode: 0440
+              items:
+                - key: api-key
+                  path: api-key
+          {{- end }}

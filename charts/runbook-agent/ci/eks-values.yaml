@@ -1,0 +1,28 @@
+profile: eks
+image:
+  repository: registry.example.com/runbook-agent
+  digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+queue:
+  url: https://sqs.eu-central-1.amazonaws.com/000000000000/agent-events
+storage:
+  bucket: agent-state
+  kmsKeyId: arn:aws:kms:eu-central-1:111122223333:alias/agent-state
+runbooks:
+  repository: git@example.com:org/runbooks.git
+  commitSha: "0123456789abcdef0123456789abcdef01234567"
+  sshKeySecret: runbooks-git
+  knownHostsConfigMap: runbooks-known-hosts
+agent:
+  agent_actor_ids: ["9000001"]
+  entra: {mode: aws-outbound-federation, tenant_id: "00000000-0000-0000-0000-000000000001", client_id: "00000000-0000-0000-0000-000000000002"}
+  freshservice: {base_url: "https://example.freshservice.com", statuses: {pending: 3}}
+  azure_devops: {organization_url: "https://dev.azure.com/example", reviewer_id: "33333333-3333-3333-3333-333333333333"}
+freshserviceApiKeySecret: freshservice-api-key
+modelRoutes:
+  default: agent
+  routes:
+    agent: {provider: bedrock, model: eu.anthropic.claude-sonnet-5-5, auth: cloud-identity, region: eu-central-1}
+networkPolicy:
+  egress:
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: agentgateway}}}]
+      ports: [{protocol: TCP, port: 8080}]

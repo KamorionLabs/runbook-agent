@@ -1,0 +1,7 @@
+apiVersion: v2
+name: runbook-agent
+description: Event-driven runbook agent, one KEDA Job per queue message, on EKS or AKS.
+type: application
+version: 0.1.0
+appVersion: "0.2.0"
+kubeVersion: ">=1.30.0-0"

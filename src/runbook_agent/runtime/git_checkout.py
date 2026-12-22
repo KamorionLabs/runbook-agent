@@ -1,0 +1,268 @@
+"""Authenticated, bounded checkout of a private immutable runbook snapshot."""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import re
+import selectors
+import shlex
+import shutil
+import signal
+import subprocess
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Protocol
+from urllib.parse import urlsplit
+
+from runbook_agent.repository_identity import repository_identity
+
+
+class GitCheckoutError(RuntimeError):
+    """A sanitized private-checkout failure."""
+
+
+class GitRunner(Protocol):
+    def run(self, args: tuple[str, ...], *, cwd: Path, env: dict[str, str]) -> str: ...
+
+
+class BoundedGitRunner:
+    def __init__(self, *, timeout_seconds: float = 30, max_output_bytes: int = 1_000_000) -> None:
+        self._timeout = timeout_seconds
+        self._max_output = max_output_bytes
+
+    def run(self, args: tuple[str, ...], *, cwd: Path, env: dict[str, str]) -> str:
+        process: subprocess.Popen[bytes] | None = None
+        try:
+            process = subprocess.Popen(
+                args,
+                cwd=cwd,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+            if process.stdout is None:
+                raise GitCheckoutError("Git output unavailable")
+            descriptor = process.stdout.fileno()
+            os.set_blocking(descriptor, False)
+            deadline = time.monotonic() + self._timeout
+            chunks: list[bytes] = []
+            total = 0
+            eof = False
+            with selectors.DefaultSelector() as selector:
+                selector.register(descriptor, selectors.EVENT_READ)
+                while not eof:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise GitCheckoutError("Git command exceeded timeout")
+                    events = selector.select(remaining)
+                    if not events:
+                        raise GitCheckoutError("Git command exceeded timeout")
+                    for _key, _mask in events:
+                        chunk = os.read(descriptor, 65_536)
+                        if not chunk:
+                            eof = True
+                            break
+                        total += len(chunk)
+                        if total > self._max_output:
+                            raise GitCheckoutError("Git command output exceeded limit")
+                        chunks.append(chunk)
+            if process.wait(timeout=max(0.1, deadline - time.monotonic())) != 0:
+                raise GitCheckoutError("Git command failed")
+            return b"".join(chunks).decode("utf-8")
+        except GitCheckoutError:
+            if process is not None:
+                _kill_group(process)
+            raise
+        except (OSError, UnicodeDecodeError, subprocess.TimeoutExpired) as exc:
+            if process is not None:
+                _kill_group(process)
+            raise GitCheckoutError("Git command failed") from exc
+
+
+class PrivateGitCheckout:
+    def __init__(
+        self,
+        *,
+        repository: str,
+        ref: str,
+        expected_sha: str,
+        destination: Path,
+        ssh_key_file: Path | None = None,
+        known_hosts_file: Path | None = None,
+        bearer_token: Callable[[], str] | None = None,
+        runner: GitRunner | None = None,
+    ) -> None:
+        """Authenticate with an SSH key and known_hosts, or with a bearer token over HTTPS."""
+
+        if repository_identity(repository) is None:
+            raise GitCheckoutError("runbook repository identity is invalid")
+        if (bearer_token is None) == (ssh_key_file is None and known_hosts_file is None):
+            raise GitCheckoutError("use either SSH files or a bearer token")
+        if bearer_token is not None and urlsplit(repository).scheme != "https":
+            raise GitCheckoutError("bearer token authentication needs an https repository")
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,255}", ref) is None or ".." in ref:
+            raise GitCheckoutError("runbook ref is invalid")
+        if re.fullmatch(r"[0-9a-f]{40}", expected_sha) is None:
+            raise GitCheckoutError("expected runbook commit is invalid")
+        if bearer_token is None and (
+            ssh_key_file is None
+            or known_hosts_file is None
+            or not ssh_key_file.is_file()
+            or not known_hosts_file.is_file()
+        ):
+            raise GitCheckoutError("SSH key or known_hosts file is unavailable")
+        self._repository = repository
+        self._ref = ref
+        self._expected_sha = expected_sha
+        self._destination = destination
+        self._key = ssh_key_file
+        self._known = known_hosts_file
+        self._bearer = bearer_token
+        self._runner = runner or BoundedGitRunner()
+
+    def fetch(self) -> str:
+        self._reset_destination()
+        environment = {
+            "HOME": "/nonexistent",
+            "XDG_CONFIG_HOME": "/nonexistent",
+            "PATH": "/usr/bin:/bin",
+            "LANG": "C",
+            "LC_ALL": "C",
+            "GIT_NO_LAZY_FETCH": "1",
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            **self._authentication(),
+        }
+        self._git(("init", "--quiet"), environment)
+        self._git(("remote", "add", "origin", self._repository), environment)
+        self._git(
+            (
+                "fetch",
+                "--no-tags",
+                "--depth=1",
+                "--filter=blob:limit=1048576",
+                "origin",
+                f"+{self._ref}:refs/remotes/origin/runtime",
+            ),
+            environment,
+        )
+        sha = self._git(("rev-parse", "refs/remotes/origin/runtime^{commit}"), environment).strip()
+        if re.fullmatch(r"[0-9a-f]{40}", sha) is None:
+            raise GitCheckoutError("fetched ref did not resolve to a full commit SHA")
+        if sha != self._expected_sha:
+            raise GitCheckoutError("fetched ref did not match the expected commit SHA")
+        refs = self._git(
+            (
+                "for-each-ref",
+                "--format=%(refname)",
+                "--contains",
+                sha,
+                "refs/remotes/origin/",
+            ),
+            environment,
+        )
+        if "refs/remotes/origin/runtime" not in refs.splitlines():
+            raise GitCheckoutError("commit is not published by the fetched origin ref")
+        tree = self._git(("ls-tree", "-r", "-l", sha), environment)
+        paths = _validate_tree_inventory(tree)
+        self._git(("checkout", "--quiet", "--detach", sha), environment)
+        _validate_materialized_tree(self._destination, paths)
+        return sha
+
+    def _authentication(self) -> dict[str, str]:
+        if self._bearer is not None:
+            token = self._bearer()
+            if not token or any(character.isspace() for character in token):
+                raise GitCheckoutError("bearer token is invalid")
+            return {
+                "GIT_ALLOW_PROTOCOL": "https",
+                "GIT_CONFIG_COUNT": "2",
+                "GIT_CONFIG_KEY_0": "http.extraHeader",
+                "GIT_CONFIG_VALUE_0": f"Authorization: Bearer {token}",
+                "GIT_CONFIG_KEY_1": "http.followRedirects",
+                "GIT_CONFIG_VALUE_1": "false",
+            }
+        return {
+            "GIT_ALLOW_PROTOCOL": "ssh",
+            "GIT_CONFIG_COUNT": "0",
+            "GIT_SSH_COMMAND": "/usr/bin/ssh -F /dev/null -o BatchMode=yes "
+            "-o IdentitiesOnly=yes -o StrictHostKeyChecking=yes "
+            f"-o UserKnownHostsFile={shlex.quote(str(self._known))} "
+            f"-i {shlex.quote(str(self._key))}",
+        }
+
+    def _reset_destination(self) -> None:
+        """Empty the destination in place: it may be a mounted volume that cannot be removed."""
+
+        try:
+            if not self._destination.exists():
+                self._destination.mkdir(parents=True, mode=0o700)
+                return
+            for child in self._destination.iterdir():
+                if child.is_dir() and not child.is_symlink():
+                    shutil.rmtree(child)
+                else:
+                    child.unlink()
+        except OSError as exc:
+            raise GitCheckoutError("unable to reset ephemeral checkout") from exc
+
+    def _git(self, args: tuple[str, ...], environment: dict[str, str]) -> str:
+        return self._runner.run(
+            ("git", "--no-replace-objects", *args),
+            cwd=self._destination,
+            env=environment,
+        )
+
+
+def _kill_group(process: subprocess.Popen[bytes]) -> None:
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        if process.poll() is None:
+            process.kill()
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        process.wait(timeout=1)
+
+
+def _validate_tree_inventory(inventory: str) -> tuple[Path, ...]:
+    total_size = 0
+    paths: list[Path] = []
+    lines = inventory.splitlines()
+    if not lines or len(lines) > 1_000:
+        raise GitCheckoutError("runbook repository tree is outside size policy")
+    for line in lines:
+        match = re.fullmatch(
+            r"(100644|100755) blob [0-9a-f]{40} +([0-9]{1,10})"
+            r"\t([A-Za-z0-9._/-]{1,1024})",
+            line,
+        )
+        if match is None:
+            raise GitCheckoutError("runbook repository tree is invalid")
+        size = int(match.group(2))
+        path = Path(match.group(3))
+        if path.is_absolute() or any(part in {"", ".", ".."} for part in path.parts):
+            raise GitCheckoutError("runbook repository tree is invalid")
+        paths.append(path)
+        if size > 1_048_576:
+            raise GitCheckoutError("runbook repository blob exceeds size policy")
+        total_size += size
+        if total_size > 20_971_520:
+            raise GitCheckoutError("runbook repository tree exceeds size policy")
+    return tuple(paths)
+
+
+def _validate_materialized_tree(root: Path, paths: tuple[Path, ...]) -> None:
+    resolved_root = root.resolve(strict=True)
+    for relative in paths:
+        candidate = root / relative
+        if candidate.is_symlink() or not candidate.is_file():
+            raise GitCheckoutError("checked-out runbook tree is invalid")
+        try:
+            candidate.resolve(strict=True).relative_to(resolved_root)
+        except (OSError, ValueError) as exc:
+            raise GitCheckoutError("checked-out runbook tree escaped repository root") from exc

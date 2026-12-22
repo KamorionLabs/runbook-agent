@@ -1,0 +1,12 @@
+{{- include "runbook-agent.validate" . -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "runbook-agent.fullname" . }}
+  labels:
+    {{- include "runbook-agent.labels" . | nindent 4 }}
+data:
+  config.json: |
+    {{- include "runbook-agent.config" . | nindent 4 }}
+  models.json: |
+    {{- .Values.modelRoutes | toPrettyJson | nindent 4 }}

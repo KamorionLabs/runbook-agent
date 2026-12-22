@@ -1,0 +1,53 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "runbook-agent"
+version = "0.1.0"
+description = "Runbook-governed automation engine for ticket-driven analysis and pull requests"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+  "azure-identity>=1.19,<2",
+  "azure-servicebus>=7.13,<8",
+  "azure-storage-blob>=12.24,<13",
+  "boto3>=1.40,<2",
+  "pydantic-ai-slim[anthropic,bedrock,openai]>=1,<3",
+  "pyyaml>=6.0,<7",
+]
+
+[project.scripts]
+runbook-agent = "runbook_agent.cli:main"
+runbook-agent-poll = "runbook_agent.runtime.entrypoint:main"
+runbook-agent-handle = "runbook_agent.runtime.handle_entrypoint:main"
+runbook-agent-checkout = "runbook_agent.runtime.checkout_entrypoint:main"
+
+[dependency-groups]
+dev = [
+  "boto3-stubs[bedrock-runtime,ce,s3,sts]>=1.40,<2",
+  "mypy>=1.17,<2",
+  "pytest>=8.4,<9",
+  "pyyaml>=6.0.3",
+  "ruff>=0.12,<1",
+  "types-pyyaml>=6.0,<7",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/runbook_agent"]
+
+[tool.pytest.ini_options]
+addopts = "-ra"
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["src", "tests"]
