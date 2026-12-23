@@ -545,3 +545,35 @@ limits: {{max_cost_usd: 0.25, timeout_seconds: 60}}
 ---
 # Pinned
 """
+
+
+def test_without_a_commit_reads_the_checked_out_commit(tmp_path: Path) -> None:
+    (tmp_path / "estimate.md").write_text(_runbook_text("head-version"))
+    commit_sha = commit_all(tmp_path)
+
+    snapshot = asyncio.run(
+        LocalMarkdownRunbookRepository(
+            tmp_path,
+            repository="https://example.invalid/fixtures/runbooks.git",
+            commit_sha=None,
+        ).snapshot()
+    )
+
+    assert snapshot.commit_sha == commit_sha
+    assert snapshot.runbooks[0].name == "head-version"
+
+
+def test_without_a_commit_refuses_an_unpublished_checkout(tmp_path: Path) -> None:
+    (tmp_path / "estimate.md").write_text(_runbook_text("published"))
+    commit_all(tmp_path)
+    (tmp_path / "estimate.md").write_text(_runbook_text("local-only"))
+    commit_changes(tmp_path, update_origin=False)
+
+    with pytest.raises(RunbookValidationError, match="not reachable"):
+        asyncio.run(
+            LocalMarkdownRunbookRepository(
+                tmp_path,
+                repository="https://example.invalid/fixtures/runbooks.git",
+                commit_sha=None,
+            ).snapshot()
+        )

@@ -202,8 +202,12 @@ summary comment so that "all comments resolved" policies do not block the merge.
 
 One JSON file (`RUNBOOK_AGENT_CONFIG`, usually a ConfigMap) plus the model routes file. It
 names secret files, never secrets. The runbook repository is checked out at
-`runbooks.commit_sha` by an init container; the engine checks the origin and the commit,
-reads runbooks from `runbooks.path` and decision records from the checkout root.
+`runbooks.commit_sha` by an init container, or, when `commit_sha` is absent, at the head of
+`runbooks.branch` for each run: the runbooks and decision records then always follow the
+branch, and the commit taken is the run's snapshot, recorded in its audit. The engine checks
+the origin and the commit, reads runbooks from `runbooks.path` and decision records from the
+checkout root. Following a branch hands the agent's behaviour to whoever can push to it: keep
+the agent's own identity off that branch.
 
 ```json
 {

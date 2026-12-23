@@ -89,14 +89,17 @@ class PrivateGitCheckout:
         *,
         repository: str,
         ref: str,
-        expected_sha: str,
+        expected_sha: str | None,
         destination: Path,
         ssh_key_file: Path | None = None,
         known_hosts_file: Path | None = None,
         bearer_token: Callable[[], str] | None = None,
         runner: GitRunner | None = None,
     ) -> None:
-        """Authenticate with an SSH key and known_hosts, or with a bearer token over HTTPS."""
+        """Authenticate with an SSH key and known_hosts, or with a bearer token over HTTPS.
+
+        ``expected_sha`` pins the commit; ``None`` takes the head of ``ref`` at fetch time.
+        """
 
         if repository_identity(repository) is None:
             raise GitCheckoutError("runbook repository identity is invalid")
@@ -106,7 +109,7 @@ class PrivateGitCheckout:
             raise GitCheckoutError("bearer token authentication needs an https repository")
         if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,255}", ref) is None or ".." in ref:
             raise GitCheckoutError("runbook ref is invalid")
-        if re.fullmatch(r"[0-9a-f]{40}", expected_sha) is None:
+        if expected_sha is not None and re.fullmatch(r"[0-9a-f]{40}", expected_sha) is None:
             raise GitCheckoutError("expected runbook commit is invalid")
         if bearer_token is None and (
             ssh_key_file is None
@@ -154,7 +157,7 @@ class PrivateGitCheckout:
         sha = self._git(("rev-parse", "refs/remotes/origin/runtime^{commit}"), environment).strip()
         if re.fullmatch(r"[0-9a-f]{40}", sha) is None:
             raise GitCheckoutError("fetched ref did not resolve to a full commit SHA")
-        if sha != self._expected_sha:
+        if self._expected_sha is not None and sha != self._expected_sha:
             raise GitCheckoutError("fetched ref did not match the expected commit SHA")
         refs = self._git(
             (

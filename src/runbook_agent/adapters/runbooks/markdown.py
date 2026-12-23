@@ -54,9 +54,13 @@ def _terminate_process_group(process: subprocess.Popen[bytes]) -> None:
 
 
 class LocalMarkdownRunbookRepository:
-    """Read runbooks from a verified commit in the Git repository containing ``root``."""
+    """Read runbooks from a verified commit in the Git repository containing ``root``.
 
-    def __init__(self, root: Path, *, repository: str, commit_sha: str) -> None:
+    ``commit_sha`` names that commit; ``None`` takes the commit checked out (``HEAD``), which must
+    still be reachable from an origin remote ref.
+    """
+
+    def __init__(self, root: Path, *, repository: str, commit_sha: str | None) -> None:
         try:
             self._root = root.resolve()
         except (OSError, RuntimeError) as exc:
@@ -122,6 +126,11 @@ class LocalMarkdownRunbookRepository:
         )
 
     def _verified_commit(self) -> str:
+        if self._commit_sha is None:
+            head = self._git("rev-parse", "--verify", "HEAD^{commit}").strip()
+            if re.fullmatch(r"[0-9a-f]{40}", head) is None:
+                raise RunbookValidationError("checked out commit is not a full Git SHA")
+            return head
         if re.fullmatch(r"[0-9a-f]{40}", self._commit_sha) is None:
             raise RunbookValidationError("commit_sha must be a full 40-character lowercase Git SHA")
         resolved = self._git("rev-parse", "--verify", f"{self._commit_sha}^{{commit}}").strip()

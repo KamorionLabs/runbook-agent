@@ -32,7 +32,8 @@ storage:
 
 region: eu-central-1
 
-# Runbook repository, checked out at a pinned commit by an init container.
+# Runbook repository, checked out by an init container at commitSha, or at the head of branch
+# for each run when commitSha is empty (the commit taken is recorded with the run).
 runbooks:
   repository: ""
   branch: main

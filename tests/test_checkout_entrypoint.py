@@ -132,3 +132,12 @@ def test_main_reports_errors_without_details(
         "status": "error",
         "reason": "ConfigurationError",
     }
+
+
+def test_checkout_without_a_commit_takes_the_head_of_the_branch(tmp_path: Path) -> None:
+    document = config(tmp_path)
+    del document["runbooks"]["commit_sha"]
+    loaded = load_config(json.dumps(document))
+
+    assert loaded.runbook_commit_sha is None
+    assert checkout_entrypoint.checkout(loaded, Credential(), runner=Runner()) == SHA
