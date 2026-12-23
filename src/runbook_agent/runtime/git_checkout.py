@@ -17,10 +17,17 @@ from typing import Protocol
 from urllib.parse import urlsplit
 
 from runbook_agent.repository_identity import repository_identity
+from runbook_agent.runbook_policy import is_decision_record_path
 
 
 class GitCheckoutError(RuntimeError):
     """A sanitized private-checkout failure."""
+
+
+MAX_TREE_ENTRIES = 5_000
+MAX_TREE_BYTES = 52_428_800
+MAX_BLOB_BYTES = 1_048_576
+_INCLUDE = re.compile(r"[A-Za-z0-9._-]{1,100}(?:/[A-Za-z0-9._-]{1,100}){0,9}")
 
 
 class GitRunner(Protocol):
@@ -94,11 +101,15 @@ class PrivateGitCheckout:
         ssh_key_file: Path | None = None,
         known_hosts_file: Path | None = None,
         bearer_token: Callable[[], str] | None = None,
+        include: tuple[str, ...] = (),
         runner: GitRunner | None = None,
     ) -> None:
         """Authenticate with an SSH key and known_hosts, or with a bearer token over HTTPS.
 
         ``expected_sha`` pins the commit; ``None`` takes the head of ``ref`` at fetch time.
+        Only Markdown files are checked out, under ``include`` when it names directories:
+        runbooks and decision records are Markdown, and a repository that also holds decks,
+        images or notes in other formats stays within the size policy.
         """
 
         if repository_identity(repository) is None:
@@ -125,7 +136,13 @@ class PrivateGitCheckout:
         self._key = ssh_key_file
         self._known = known_hosts_file
         self._bearer = bearer_token
-        self._runner = runner or BoundedGitRunner()
+        if any(
+            _INCLUDE.fullmatch(path) is None or any(part in {".", ".."} for part in path.split("/"))
+            for path in include
+        ):
+            raise GitCheckoutError("runbook include path is invalid")
+        self._include = include
+        self._runner = runner or BoundedGitRunner(timeout_seconds=120)
 
     def fetch(self) -> str:
         self._reset_destination()
@@ -171,9 +188,14 @@ class PrivateGitCheckout:
         )
         if "refs/remotes/origin/runtime" not in refs.splitlines():
             raise GitCheckoutError("commit is not published by the fetched origin ref")
-        tree = self._git(("ls-tree", "-r", "-l", sha), environment)
+        tree = self._git(
+            ("ls-tree", "-r", "-l", "-z", "--full-tree", sha, "--", *self._include), environment
+        )
         paths = _validate_tree_inventory(tree)
-        self._git(("checkout", "--quiet", "--detach", sha), environment)
+        self._write_sparse_patterns()
+        self._git(
+            ("-c", "core.sparseCheckout=true", "checkout", "--quiet", "--detach", sha), environment
+        )
         _validate_materialized_tree(self._destination, paths)
         return sha
 
@@ -198,6 +220,15 @@ class PrivateGitCheckout:
             f"-o UserKnownHostsFile={shlex.quote(str(self._known))} "
             f"-i {shlex.quote(str(self._key))}",
         }
+
+    def _write_sparse_patterns(self) -> None:
+        patterns = [f"/{path}/**/*.md" for path in self._include] or ["*.md"]
+        try:
+            info = self._destination / ".git" / "info"
+            info.mkdir(parents=True, exist_ok=True)
+            (info / "sparse-checkout").write_text("\n".join(patterns) + "\n", encoding="utf-8")
+        except OSError as exc:
+            raise GitCheckoutError("unable to restrict the checkout") from exc
 
     def _reset_destination(self) -> None:
         """Empty the destination in place: it may be a mounted volume that cannot be removed."""
@@ -233,29 +264,32 @@ def _kill_group(process: subprocess.Popen[bytes]) -> None:
 
 
 def _validate_tree_inventory(inventory: str) -> tuple[Path, ...]:
+    """Select the Markdown entries of ``ls-tree -r -l -z`` and hold them to the size policy."""
+
     total_size = 0
     paths: list[Path] = []
-    lines = inventory.splitlines()
-    if not lines or len(lines) > 1_000:
-        raise GitCheckoutError("runbook repository tree is outside size policy")
-    for line in lines:
-        match = re.fullmatch(
-            r"(100644|100755) blob [0-9a-f]{40} +([0-9]{1,10})"
-            r"\t([A-Za-z0-9._/-]{1,1024})",
-            line,
-        )
+    for entry in inventory.split("\0"):
+        if not entry:
+            continue
+        match = re.fullmatch(r"([0-9]{6}) ([a-z]+) ([0-9a-f]{40}) +(-|[0-9]{1,10})\t(.+)", entry)
         if match is None:
             raise GitCheckoutError("runbook repository tree is invalid")
-        size = int(match.group(2))
-        path = Path(match.group(3))
-        if path.is_absolute() or any(part in {"", ".", ".."} for part in path.parts):
+        mode, kind, size_text, name = match.group(1), match.group(2), match.group(4), match.group(5)
+        if not name.endswith(".md"):
+            continue
+        if mode not in {"100644", "100755"} or kind != "blob" or not is_decision_record_path(name):
             raise GitCheckoutError("runbook repository tree is invalid")
-        paths.append(path)
-        if size > 1_048_576:
+        paths.append(Path(name))
+        if len(paths) > MAX_TREE_ENTRIES:
+            raise GitCheckoutError("runbook repository tree is outside size policy")
+        size = int(size_text)
+        if size > MAX_BLOB_BYTES:
             raise GitCheckoutError("runbook repository blob exceeds size policy")
         total_size += size
-        if total_size > 20_971_520:
+        if total_size > MAX_TREE_BYTES:
             raise GitCheckoutError("runbook repository tree exceeds size policy")
+    if not paths:
+        raise GitCheckoutError("runbook repository tree is outside size policy")
     return tuple(paths)
 
 

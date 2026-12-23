@@ -13,6 +13,7 @@ import json
 import os
 import re
 import sys
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -27,6 +28,7 @@ from runbook_agent.application.handle_message import (
     ClaimReviewLedger,
     Disposition,
     MessageHandler,
+    QueueMessage,
     QueuePort,
 )
 from runbook_agent.review_policy import ApprovalScope, ApprovalScopeError
@@ -57,7 +59,16 @@ _HTTPS_HOST = re.compile(r"https://[a-z0-9][a-z0-9.-]{1,252}[a-z0-9]")
 _BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
 _TOKEN_SCOPE = re.compile(r"[A-Za-z0-9:/._-]{1,200}/\.default")
 _RUNBOOK_KEYS = frozenset(
-    {"repository", "commit_sha", "checkout_dir", "path", "branch", "auth", "token_scope"}
+    {
+        "repository",
+        "commit_sha",
+        "checkout_dir",
+        "path",
+        "branch",
+        "auth",
+        "token_scope",
+        "include",
+    }
 )
 
 
@@ -106,6 +117,7 @@ class HandleConfig:
     runbook_branch: str = "main"
     runbook_auth: RunbookAuth = RunbookAuth.SSH
     runbook_token_scope: str | None = None
+    runbook_include: tuple[str, ...] = ()
     extra: Mapping[str, Any] = field(default_factory=dict)
 
 
@@ -155,6 +167,7 @@ def load_config(text: str) -> HandleConfig:
             runbook_token_scope=(
                 str(runbooks["token_scope"]) if "token_scope" in runbooks else None
             ),
+            runbook_include=_include(runbooks.get("include", [])),
             model_routes_file=_absolute(document["model_routes_file"]),
             approvals=ApprovalPolicy(
                 approve_tag=str(approvals["approve_tag"]),
@@ -243,6 +256,12 @@ def _approval_scope(value: object) -> ApprovalScope | None:
         raise ConfigurationError(str(exc)) from exc
 
 
+def _include(value: object) -> tuple[str, ...]:
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ConfigurationError("runbooks include must be a list of directories")
+    return tuple(item.strip("/") for item in value)
+
+
 def _strings(value: object) -> dict[str, str]:
     if not isinstance(value, dict) or not all(
         isinstance(key, str) and isinstance(item, str) for key, item in value.items()
@@ -288,6 +307,11 @@ def _check(config: HandleConfig) -> None:
         r"[0-9a-f]{40}", config.runbook_commit_sha
     ):
         raise ConfigurationError("runbook commit must be a full SHA")
+    if config.runbook_include and not any(
+        config.runbook_path == Path(path) or Path(path) in config.runbook_path.parents
+        for path in config.runbook_include
+    ):
+        raise ConfigurationError("runbooks path must be inside an include directory")
     if not _BRANCH.fullmatch(config.runbook_branch) or ".." in config.runbook_branch:
         raise ConfigurationError("runbook branch is invalid")
     if config.runbook_auth is RunbookAuth.ENTRA:
@@ -493,18 +517,82 @@ def compose(
     )
 
 
-def main(env: Mapping[str, str] | None = None) -> int:
-    """Handle one message and print one sanitized JSON line. Exit 0 unless the Job failed."""
+STARTUP_FAILURE_BACKOFF_SECONDS = 300
+
+
+class _Received:
+    """The queue, with the message already received before the handler was composed."""
+
+    def __init__(self, queue: QueuePort, message: QueueMessage) -> None:
+        self._queue = queue
+        self._message: QueueMessage | None = message
+
+    def receive_one(self) -> QueueMessage | None:
+        message, self._message = self._message, None
+        return message
+
+    def delete(self, receipt: str) -> None:
+        self._queue.delete(receipt)
+
+    def retry_later(self, receipt: str) -> None:
+        self._queue.retry_later(receipt)
+
+
+def main(
+    env: Mapping[str, str] | None = None,
+    *,
+    sleep: Callable[[float], None] = time.sleep,
+) -> int:
+    """Handle one message and print one sanitized JSON line. Exit 0 unless the Job failed.
+
+    The message is received before anything that depends on the network, the checkout or the
+    model, so that a failure afterwards leaves it to the queue: it comes back after the
+    visibility timeout and reaches the dead-letter queue after ``maxReceiveCount`` deliveries.
+    A failure before the message is received (configuration, identity) waits
+    ``RUNBOOK_AGENT_STARTUP_BACKOFF_SECONDS`` before exiting: the autoscaler counts the Job as
+    running meanwhile and does not start another one for the same message.
+    """
 
     environment = env or os.environ
     try:
         config_path = _absolute(environment.get("RUNBOOK_AGENT_CONFIG", ""))
         config = load_config(config_path.read_text(encoding="utf-8"))
+        clients = build_clients(config)
+        message = clients.queue.receive_one()
+    except Exception as exc:
+        print(
+            json.dumps({"status": "error", "phase": "startup", "reason": type(exc).__name__}),
+            file=sys.stderr,
+        )
+        sleep(_backoff(environment))
+        return 1
+    if message is None:
+        print(json.dumps({"status": "ok", "disposition": Disposition.EMPTY.value}))
+        return 0
+    try:
         routes = parse_model_routes(config.model_routes_file.read_text(encoding="utf-8"))
-        handler = compose(config, build_clients(config), routes=routes)
+        received = Clients(
+            queue=_Received(clients.queue, message),
+            objects=clients.objects,
+            entra=clients.entra,
+            aws=clients.aws,
+        )
+        handler = compose(config, received, routes=routes)
         disposition = asyncio.run(handler.handle_one())
     except Exception as exc:
-        print(json.dumps({"status": "error", "reason": type(exc).__name__}), file=sys.stderr)
+        print(
+            json.dumps({"status": "error", "phase": "handling", "reason": type(exc).__name__}),
+            file=sys.stderr,
+        )
         return 1
     print(json.dumps({"status": "ok", "disposition": disposition.value}))
     return 1 if disposition is Disposition.FAILED else 0
+
+
+def _backoff(environment: Mapping[str, str]) -> float:
+    value = environment.get("RUNBOOK_AGENT_STARTUP_BACKOFF_SECONDS")
+    try:
+        seconds = float(value) if value is not None else STARTUP_FAILURE_BACKOFF_SECONDS
+    except ValueError:
+        seconds = STARTUP_FAILURE_BACKOFF_SECONDS
+    return min(max(seconds, 0.0), 3_600.0)

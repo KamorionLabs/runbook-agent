@@ -39,6 +39,9 @@ runbooks:
   branch: main
   commitSha: ""
   path: runbooks
+  # Only Markdown files are checked out (runbooks, decision records). include limits them to
+  # these directories, which must contain path; empty: the whole repository.
+  include: []
   # ssh: deploy key below. entra: https repository read with a token of the agent's Entra
   # identity (agent.entra), no Git secret at all.
   auth: ssh

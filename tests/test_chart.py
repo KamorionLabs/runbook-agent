@@ -95,7 +95,7 @@ def test_entra_checkout_renders_without_git_secrets() -> None:
     init = pod["initContainers"][0]
 
     assert config.runbook_auth.value == "entra"
-    assert init["command"] == ["runbook-agent-checkout"]
+    assert init["command"] == ["runbook-agent-checkout", "--defer-failure"]
     assert {volume["name"] for volume in pod["volumes"]}.isdisjoint({"git-key", "known-hosts"})
     assert {mount["name"] for mount in init["volumeMounts"]} == {"runbooks", "init-tmp", "config"}
 
@@ -148,3 +148,25 @@ def test_empty_commit_follows_the_branch() -> None:
 
     assert config.runbook_commit_sha is None
     assert config.runbook_branch == "main"
+
+
+def test_failures_cannot_loop_through_the_autoscaler() -> None:
+    documents = render("-f", str(CHART / "ci" / "eks-values.yaml"))
+    job = kinds(documents, "ScaledJob")[0]["spec"]
+    init = job["jobTargetRef"]["template"]["spec"]["initContainers"][0]
+
+    assert job["triggers"][0]["metadata"]["scaleOnInFlight"] == "false"
+    assert init["command"] == ["runbook-agent-checkout", "--defer-failure"]
+    assert {mount["name"] for mount in init["volumeMounts"]} >= {"config", "git-key"}
+
+
+def test_include_reaches_the_engine() -> None:
+    documents = render(
+        "-f",
+        str(CHART / "ci" / "eks-values.yaml"),
+        "--set-json",
+        'runbooks.include=["runbooks","decisions"]',
+    )
+    config = load_config(kinds(documents, "ConfigMap")[0]["data"]["config.json"])
+
+    assert config.runbook_include == ("runbooks", "decisions")
