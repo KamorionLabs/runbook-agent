@@ -206,8 +206,8 @@ names secret files, never secrets. The runbook repository is checked out at
 `runbooks.branch` for each run: the runbooks and decision records then always follow the
 branch, and the commit taken is the run's snapshot, recorded in its audit. The engine checks
 the origin and the commit, reads runbooks from `runbooks.path` and decision records from the
-checkout root. Following a branch hands the agent's behaviour to whoever can push to it: keep
-the agent's own identity off that branch.
+checkout root. Following a branch hands the agent's behaviour to whoever can push to it: the
+agent's own tools never write the runbook path or the decision records.
 
 ```json
 {
