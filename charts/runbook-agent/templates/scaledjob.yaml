@@ -19,6 +19,9 @@ spec:
       metadata:
         queueURL: {{ .Values.queue.url | quote }}
         queueLength: "1"
+        # Count visible messages only: a message held by a Job, or waiting for its visibility
+        # timeout after a failure, must not start Jobs that find nothing to receive.
+        scaleOnInFlight: "false"
         awsRegion: {{ .Values.region | quote }}
     {{- else }}
     - type: azure-servicebus
@@ -69,8 +72,7 @@ spec:
           - name: checkout
             image: {{ include "runbook-agent.image" . }}
             imagePullPolicy: {{ .Values.image.pullPolicy }}
-            {{- if eq .Values.runbooks.auth "entra" }}
-            command: ["runbook-agent-checkout"]
+            command: ["runbook-agent-checkout", "--defer-failure"]
             env:
               - name: RUNBOOK_AGENT_CONFIG
                 value: /etc/runbook-agent/config.json
@@ -89,49 +91,14 @@ spec:
               - name: config
                 mountPath: /etc/runbook-agent
                 readOnly: true
-            {{- else }}
-            command: ["/bin/sh", "-ec"]
-            args:
-              - |
-                install -m 600 /secrets/git/ssh-privatekey /tmp/git-key
-                export GIT_SSH_COMMAND="ssh -i /tmp/git-key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/secrets/known-hosts/known_hosts"
-                cd /work/runbooks
-                git init -q .
-                git remote add origin "$RUNBOOK_REPOSITORY"
-                git fetch -q origin "+refs/heads/$RUNBOOK_BRANCH:refs/remotes/origin/$RUNBOOK_BRANCH"
-                if [ -n "$RUNBOOK_COMMIT_SHA" ]; then
-                  git -c advice.detachedHead=false checkout -q --detach "$RUNBOOK_COMMIT_SHA"
-                  test "$(git rev-parse HEAD)" = "$RUNBOOK_COMMIT_SHA"
-                else
-                  git -c advice.detachedHead=false checkout -q --detach "refs/remotes/origin/$RUNBOOK_BRANCH"
-                fi
-                rm -f /tmp/git-key
-            env:
-              - name: HOME
-                value: /tmp
-              - name: RUNBOOK_REPOSITORY
-                value: {{ .Values.runbooks.repository | quote }}
-              - name: RUNBOOK_BRANCH
-                value: {{ .Values.runbooks.branch | quote }}
-              - name: RUNBOOK_COMMIT_SHA
-                value: {{ .Values.runbooks.commitSha | quote }}
-            securityContext:
-              allowPrivilegeEscalation: false
-              readOnlyRootFilesystem: true
-              capabilities:
-                drop: ["ALL"]
-            volumeMounts:
-              - name: runbooks
-                mountPath: /work/runbooks
-              - name: init-tmp
-                mountPath: /tmp
+              {{- if eq .Values.runbooks.auth "ssh" }}
               - name: git-key
                 mountPath: /secrets/git
                 readOnly: true
               - name: known-hosts
                 mountPath: /secrets/known-hosts
                 readOnly: true
-            {{- end }}
+              {{- end }}
         containers:
           - name: agent
             image: {{ include "runbook-agent.image" . }}

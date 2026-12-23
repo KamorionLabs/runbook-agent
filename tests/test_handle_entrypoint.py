@@ -299,3 +299,107 @@ def test_end_to_end_proposal_on_a_pinned_checkout(
     assert FakeTickets.notes == []
     assert any(key.startswith("pending/") for key in objects.objects)
     assert any(key.startswith("claims/") for key in objects.objects)
+
+
+def _main_config(tmp_path: Path, **runbooks: object) -> dict[str, str]:
+    routes = tmp_path / "models.json"
+    routes.write_text(
+        json.dumps(
+            {
+                "default": "agent",
+                "routes": {
+                    "agent": {
+                        "provider": "openai-compatible",
+                        "model": "m",
+                        "auth": "gateway",
+                        "base_url": "https://gateway.example.com/v1",
+                    }
+                },
+            }
+        )
+    )
+    document = eks(
+        model_routes_file=str(routes),
+        runbooks={
+            "repository": "https://example.invalid/fixtures/runbooks.git",
+            "checkout_dir": str(tmp_path / "runbooks"),
+            **runbooks,
+        },
+    )
+    del document["freshservice"]
+    document["entra"] = {"mode": "aws-outbound-federation", "tenant_id": "t", "client_id": "c"}
+    document["azure_devops"] = {"organization_url": "https://dev.azure.com/org"}
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(document))
+    return {"RUNBOOK_AGENT_CONFIG": str(path), "RUNBOOK_AGENT_STARTUP_BACKOFF_SECONDS": "7"}
+
+
+def test_a_failure_after_receiving_leaves_the_message_to_the_queue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "runbooks").mkdir()
+    queue = OneMessage(b'{"version": "1"}')
+    monkeypatch.setattr(
+        handle_entrypoint,
+        "build_clients",
+        lambda config: Clients(queue=queue, objects=MemoryObjects(), entra=object()),  # type: ignore[arg-type]
+    )
+    slept: list[float] = []
+
+    code = handle_entrypoint.main(_main_config(tmp_path), sleep=slept.append)
+
+    assert code == 1
+    assert queue.messages == []
+    assert queue.deleted == []
+    assert slept == []
+    assert json.loads(capsys.readouterr().err)["phase"] == "handling"
+
+
+def test_a_failure_before_receiving_backs_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def no_identity(config: object) -> Clients:
+        raise ConfigurationError("identity unavailable")
+
+    monkeypatch.setattr(handle_entrypoint, "build_clients", no_identity)
+    slept: list[float] = []
+
+    code = handle_entrypoint.main(_main_config(tmp_path), sleep=slept.append)
+
+    assert code == 1
+    assert slept == [7.0]
+    assert json.loads(capsys.readouterr().err) == {
+        "status": "error",
+        "phase": "startup",
+        "reason": "ConfigurationError",
+    }
+
+
+def test_an_empty_queue_ends_the_job_without_composing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    queue = OneMessage(b"")
+    queue.messages.clear()
+    monkeypatch.setattr(
+        handle_entrypoint,
+        "build_clients",
+        lambda config: Clients(queue=queue, objects=MemoryObjects(), entra=None),
+    )
+
+    assert handle_entrypoint.main(_main_config(tmp_path), sleep=lambda _: None) == 0
+    assert json.loads(capsys.readouterr().out) == {"status": "ok", "disposition": "empty"}
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"), [(None, 300.0), ("x", 300.0), ("-5", 0.0), ("99999", 3600.0)]
+)
+def test_startup_backoff_is_bounded(value: str | None, expected: float) -> None:
+    environment = {} if value is None else {"RUNBOOK_AGENT_STARTUP_BACKOFF_SECONDS": value}
+    assert handle_entrypoint._backoff(environment) == expected
+
+
+def test_include_must_contain_the_runbook_path() -> None:
+    document = eks()
+    document["runbooks"] = {**document["runbooks"], "path": "runbooks", "include": ["brain"]}  # type: ignore[dict-item]
+    with pytest.raises(ConfigurationError, match="include"):
+        load_config(json.dumps(document))

@@ -10,6 +10,7 @@ from runbook_agent.runtime.git_checkout import (
     BoundedGitRunner,
     GitCheckoutError,
     PrivateGitCheckout,
+    _validate_tree_inventory,
 )
 
 
@@ -25,7 +26,7 @@ class Runner:
         if "ls-tree" in args:
             self.tree = output
         if "checkout" in args:
-            for line in self.tree.splitlines():
+            for line in filter(None, self.tree.split("\0")):
                 _, path = line.split("\t", maxsplit=1)
                 target = cwd / path
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -44,7 +45,7 @@ def test_private_checkout_fetches_remote_tracking_ref_with_strict_ssh(tmp_path: 
             "",
             "a" * 40,
             "refs/remotes/origin/runtime\n",
-            f"100644 blob {'b' * 40} 12\texamples/runbooks/cost.md\n",
+            f"100644 blob {'b' * 40} 12\texamples/runbooks/cost.md\0",
             "",
         ]
     )
@@ -73,6 +74,8 @@ def test_private_checkout_fetches_remote_tracking_ref_with_strict_ssh(tmp_path: 
     assert runner.calls[-1][0] == (
         "git",
         "--no-replace-objects",
+        "-c",
+        "core.sparseCheckout=true",
         "checkout",
         "--quiet",
         "--detach",
@@ -184,7 +187,7 @@ def test_private_checkout_rejects_symlink_tree_entry(tmp_path: Path) -> None:
             "",
             sha,
             "refs/remotes/origin/runtime\n",
-            f"120000 blob {'b' * 40} 12\texamples/runbooks/escape.md\n",
+            f"120000 blob {'b' * 40} 12\texamples/runbooks/escape.md\0",
         ]
     )
 
@@ -208,7 +211,7 @@ def test_bearer_checkout_sends_the_token_as_a_header_over_https_only(tmp_path: P
             "",
             "a" * 40,
             "refs/remotes/origin/runtime\n",
-            f"100644 blob {'b' * 40} 12\trunbooks/handle.md\n",
+            f"100644 blob {'b' * 40} 12\trunbooks/handle.md\0",
             "",
         ]
     )
@@ -276,3 +279,85 @@ def test_checkout_needs_exactly_one_authentication(tmp_path: Path) -> None:
                 destination=tmp_path / "checkout",
                 **kwargs,  # type: ignore[arg-type]
             )
+
+
+def test_inventory_keeps_markdown_only_and_accepts_unicode_names() -> None:
+    blob = "b" * 40
+    inventory = "\0".join(
+        [
+            f"100644 blob {blob}      120\tbrain/decisions/2026-12-23 — Décision.md",
+            f"100644 blob {blob}  5935997\tdeck/template.potx",
+            f"160000 commit {blob}       -\tvendor/module",
+            f"100644 blob {blob}       64\tagent-runbooks/review.md",
+            "",
+        ]
+    )
+
+    paths = _validate_tree_inventory(inventory)
+
+    assert paths == (
+        Path("brain/decisions/2026-12-23 — Décision.md"),
+        Path("agent-runbooks/review.md"),
+    )
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        f"120000 blob {'b' * 40} 12\tbrain/link.md",
+        f"100644 blob {'b' * 40} 12\tbrain/../escape.md",
+        f"100644 blob {'b' * 40} 12\tbrain/bad|name.md",
+        f"100644 blob {'b' * 40} 2000000\tbrain/huge.md",
+    ],
+)
+def test_inventory_refuses_unsafe_markdown_entries(entry: str) -> None:
+    with pytest.raises(GitCheckoutError):
+        _validate_tree_inventory(entry + "\0")
+
+
+def test_include_restricts_the_listing_and_the_sparse_patterns(tmp_path: Path) -> None:
+    key, known = tmp_path / "key", tmp_path / "known_hosts"
+    key.write_text("key")
+    known.write_text("github.com ssh-ed25519 AAAA")
+    sha = "a" * 40
+    runner = Runner(
+        [
+            "",
+            "",
+            "",
+            sha,
+            "refs/remotes/origin/runtime\n",
+            f"100644 blob {'b' * 40} 12\tagent-runbooks/review.md\0",
+            "",
+        ]
+    )
+    destination = tmp_path / "checkout"
+
+    PrivateGitCheckout(
+        repository="git@github.com:KamorionLabs/runbooks.git",
+        ref="refs/heads/main",
+        expected_sha=None,
+        destination=destination,
+        ssh_key_file=key,
+        known_hosts_file=known,
+        include=("agent-runbooks", "brain"),
+        runner=runner,
+    ).fetch()
+
+    listing = next(args for args, _ in runner.calls if "ls-tree" in args)
+    assert listing[-3:] == ("--", "agent-runbooks", "brain")
+    patterns = (destination / ".git" / "info" / "sparse-checkout").read_text().splitlines()
+    assert patterns == ["/agent-runbooks/**/*.md", "/brain/**/*.md"]
+
+
+@pytest.mark.parametrize("include", [("../brain",), ("/brain",), ("brain dir",), ("",)])
+def test_include_paths_are_validated(tmp_path: Path, include: tuple[str, ...]) -> None:
+    with pytest.raises(GitCheckoutError, match="include"):
+        PrivateGitCheckout(
+            repository="https://dev.azure.com/org/project/_git/runbooks",
+            ref="refs/heads/main",
+            expected_sha=None,
+            destination=tmp_path / "checkout",
+            bearer_token=lambda: "token",
+            include=include,
+        )

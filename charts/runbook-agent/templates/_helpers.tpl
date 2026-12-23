@@ -106,6 +106,9 @@ kata-vm-isolation
 {{- if $v.runbooks.commitSha -}}
 {{- $_ := set (index $config "runbooks") "commit_sha" $v.runbooks.commitSha -}}
 {{- end -}}
+{{- if $v.runbooks.include -}}
+{{- $_ := set (index $config "runbooks") "include" $v.runbooks.include -}}
+{{- end -}}
 {{- if $v.runbooks.tokenScope -}}
 {{- $_ := set (index $config "runbooks") "token_scope" $v.runbooks.tokenScope -}}
 {{- end -}}

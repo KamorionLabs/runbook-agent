@@ -139,6 +139,22 @@ One KEDA Job handles one SQS message (`application/handle_message.py`):
 3. Drop what can never succeed. Invalid events, events caused by the agent itself and
    contract violations are audited and deleted.
 
+No failure may loop through the autoscaler, even unwatched:
+
+- the message is received before anything that needs the network, the checkout or the
+  model; a failure afterwards leaves it to the queue, which redelivers it after the
+  visibility timeout and moves it to the dead-letter queue after `maxReceiveCount`
+  deliveries;
+- a failed checkout does not fail the init container (`--defer-failure`): it empties the
+  checkout and the handler fails after receiving, under the rule above. A failing init
+  container would leave the message unread, and KEDA would start a Job for it at every
+  polling interval;
+- a failure before the message is received (configuration, identity) waits
+  `RUNBOOK_AGENT_STARTUP_BACKOFF_SECONDS` (300 by default) before exiting: KEDA counts the
+  Job as running meanwhile;
+- the SQS trigger counts visible messages only (`scaleOnInFlight: "false"`): a message held
+  by a Job or waiting for its visibility timeout starts no Job.
+
 In proposal mode a run that asks for writes is saved under `pending/` (one encrypted object
 per ticket or pull request, refused after 7 days) and stops. A decision tag on the same
 object (`approve_tag` or `reject_tag`, optionally restricted to listed approvers) resumes
@@ -226,8 +242,14 @@ agent's own tools never write the runbook path or the decision records.
 }
 ```
 
-`runbooks.auth` is `ssh` (deploy key and known hosts mounted in the init container) or
-`entra`: the init container runs `runbook-agent-checkout`, which gets a token of the agent's
+Only Markdown files are checked out: runbooks and decision records are Markdown, and a
+repository that also holds decks, images or notes in other formats stays within the size
+policy (5,000 files, 1 MiB each, 50 MiB in all). `runbooks.include` limits them to listed
+directories, which must contain `runbooks.path`.
+
+The init container runs `runbook-agent-checkout`. `runbooks.auth` is `ssh` (deploy key and
+known hosts mounted in the init container, the key copied to a private file for OpenSSH) or
+`entra`: `runbook-agent-checkout` gets a token of the agent's
 Entra identity for `runbooks.token_scope` (Azure DevOps when absent) and fetches the https
 repository with it as an HTTP header, never on the command line or in the remote URL, with
 redirects refused. No Git secret exists; the identity needs read access to the repository.
@@ -268,7 +290,7 @@ What the cluster must provide:
 1. Event contract and `pull_request` object type (this branch).
 2. Runbook frontmatter v2: model alias, cited decision records, write capabilities, steps.
 3. Agent executor behind `ModelGateway` with registry-generated tools and the refusal hook; offline tests.
-4. One-message entry point for KEDA (receive, process, delete; failures go back to the queue then the dead-letter queue).
+4. One-message entry point for KEDA (receive first, process, delete; failures go back to the queue then the dead-letter queue, never through a loop of Jobs).
 5. Azure DevOps pull-request adapter (read, checks, discussion, files, comment, vote) and
    the configurable approval scope.
 6. Helm chart: ScaledJob, runtime class, network policy, gateway values.
