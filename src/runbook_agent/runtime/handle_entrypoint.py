@@ -89,7 +89,7 @@ class HandleConfig:
     queue: Mapping[str, str]
     storage: Mapping[str, str]
     runbook_repository: str
-    runbook_commit_sha: str
+    runbook_commit_sha: str | None
     runbook_checkout_dir: Path
     runbook_path: Path
     model_routes_file: Path
@@ -147,7 +147,7 @@ def load_config(text: str) -> HandleConfig:
             queue=_strings(document["queue"]),
             storage=_strings(document["storage"]),
             runbook_repository=str(runbooks["repository"]),
-            runbook_commit_sha=str(runbooks["commit_sha"]),
+            runbook_commit_sha=str(runbooks["commit_sha"]) if runbooks.get("commit_sha") else None,
             runbook_checkout_dir=_absolute(runbooks["checkout_dir"]),
             runbook_path=_relative(runbooks.get("path", "runbooks")),
             runbook_branch=str(runbooks.get("branch", "main")),
@@ -284,7 +284,9 @@ def _check(config: HandleConfig) -> None:
         _ACTOR.fullmatch(actor) for actor in config.agent_actor_ids | approvals.approver_ids
     ):
         raise ConfigurationError("agent_actor_ids are required and must be identifiers")
-    if not re.fullmatch(r"[0-9a-f]{40}", config.runbook_commit_sha):
+    if config.runbook_commit_sha is not None and not re.fullmatch(
+        r"[0-9a-f]{40}", config.runbook_commit_sha
+    ):
         raise ConfigurationError("runbook commit must be a full SHA")
     if not _BRANCH.fullmatch(config.runbook_branch) or ".." in config.runbook_branch:
         raise ConfigurationError("runbook branch is invalid")

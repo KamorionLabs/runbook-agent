@@ -53,8 +53,8 @@ kata-vm-isolation
 {{- if or (not $v.image.repository) (and (not $v.image.digest) (not $v.image.tag)) -}}
 {{- fail "image.repository and image.digest (or image.tag) are required" -}}
 {{- end -}}
-{{- if not (regexMatch "^[0-9a-f]{40}$" $v.runbooks.commitSha) -}}
-{{- fail "runbooks.commitSha must be a full 40-character SHA" -}}
+{{- if and $v.runbooks.commitSha (not (regexMatch "^[0-9a-f]{40}$" $v.runbooks.commitSha)) -}}
+{{- fail "runbooks.commitSha must be a full 40-character SHA, or empty to follow the branch" -}}
 {{- end -}}
 {{- if not $v.runbooks.repository -}}
 {{- fail "runbooks.repository is required" -}}
@@ -97,12 +97,15 @@ kata-vm-isolation
 {{- $v := .Values -}}
 {{- $config := dict
   "profile" $v.profile
-  "runbooks" (dict "repository" $v.runbooks.repository "commit_sha" $v.runbooks.commitSha "checkout_dir" "/work/runbooks" "path" $v.runbooks.path "branch" $v.runbooks.branch "auth" $v.runbooks.auth)
+  "runbooks" (dict "repository" $v.runbooks.repository "checkout_dir" "/work/runbooks" "path" $v.runbooks.path "branch" $v.runbooks.branch "auth" $v.runbooks.auth)
   "model_routes_file" "/etc/runbook-agent/models.json"
   "approvals" $v.agent.approvals
   "agent_actor_ids" $v.agent.agent_actor_ids
   "max_run_seconds" $v.agent.max_run_seconds
 -}}
+{{- if $v.runbooks.commitSha -}}
+{{- $_ := set (index $config "runbooks") "commit_sha" $v.runbooks.commitSha -}}
+{{- end -}}
 {{- if $v.runbooks.tokenScope -}}
 {{- $_ := set (index $config "runbooks") "token_scope" $v.runbooks.tokenScope -}}
 {{- end -}}

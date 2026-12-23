@@ -99,8 +99,12 @@ spec:
                 git init -q .
                 git remote add origin "$RUNBOOK_REPOSITORY"
                 git fetch -q origin "+refs/heads/$RUNBOOK_BRANCH:refs/remotes/origin/$RUNBOOK_BRANCH"
-                git -c advice.detachedHead=false checkout -q --detach "$RUNBOOK_COMMIT_SHA"
-                test "$(git rev-parse HEAD)" = "$RUNBOOK_COMMIT_SHA"
+                if [ -n "$RUNBOOK_COMMIT_SHA" ]; then
+                  git -c advice.detachedHead=false checkout -q --detach "$RUNBOOK_COMMIT_SHA"
+                  test "$(git rev-parse HEAD)" = "$RUNBOOK_COMMIT_SHA"
+                else
+                  git -c advice.detachedHead=false checkout -q --detach "refs/remotes/origin/$RUNBOOK_BRANCH"
+                fi
                 rm -f /tmp/git-key
             env:
               - name: HOME

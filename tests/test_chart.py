@@ -140,3 +140,11 @@ def test_cloud_and_kubernetes_reads_reach_the_engine() -> None:
 
     assert set(config.aws_accounts) == {"int"}
     assert config.eks_clusters["int"].account == "int"
+
+
+def test_empty_commit_follows_the_branch() -> None:
+    documents = render("-f", str(CHART / "ci" / "eks-values.yaml"), "--set", "runbooks.commitSha=")
+    config = load_config(kinds(documents, "ConfigMap")[0]["data"]["config.json"])
+
+    assert config.runbook_commit_sha is None
+    assert config.runbook_branch == "main"

@@ -4,7 +4,8 @@ It reads the same configuration file as ``runbook-agent-handle`` and runs only w
 ``runbooks.auth = "entra"``: the pod's Entra identity (AWS outbound federation on EKS,
 workload identity on AKS) gets a short-lived token for ``runbooks.token_scope`` (Azure DevOps
 by default), sent as an HTTP header that never reaches the command line, the remote URL or
-the checkout. The commit is pinned, like the SSH init container.
+the checkout. The commit is pinned when ``runbooks.commit_sha`` is set; otherwise the head of the
+branch is taken, and the handler reads that commit from the checkout.
 """
 
 from __future__ import annotations
@@ -46,12 +47,12 @@ def checkout(
         runner=runner,
     ).fetch()
     if not (config.runbook_checkout_dir / config.runbook_path).is_dir():
-        raise ConfigurationError("configured runbook path is absent from the pinned checkout")
+        raise ConfigurationError("configured runbook path is absent from the checkout")
     return sha
 
 
 def main(env: Mapping[str, str] | None = None, *, session: Any = None) -> int:
-    """Check the pinned runbooks out and print one sanitized JSON line."""
+    """Check the runbooks out and print one sanitized JSON line."""
 
     environment = env or os.environ
     try:
