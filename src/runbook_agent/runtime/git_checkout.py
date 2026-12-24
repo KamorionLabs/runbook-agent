@@ -77,8 +77,9 @@ class BoundedGitRunner:
                         if total > self._max_output:
                             raise GitCheckoutError("Git command output exceeded limit")
                         chunks.append(chunk)
-            if process.wait(timeout=max(0.1, deadline - time.monotonic())) != 0:
-                raise GitCheckoutError("Git command failed")
+            code = process.wait(timeout=max(0.1, deadline - time.monotonic()))
+            if code != 0:
+                raise GitCheckoutError(f"Git command failed ({_subcommand(args)}, exit {code})")
             return b"".join(chunks).decode("utf-8")
         except GitCheckoutError:
             if process is not None:
@@ -165,7 +166,6 @@ class PrivateGitCheckout:
                 "fetch",
                 "--no-tags",
                 "--depth=1",
-                "--filter=blob:limit=1048576",
                 "origin",
                 f"+{self._ref}:refs/remotes/origin/runtime",
             ),
@@ -251,6 +251,15 @@ class PrivateGitCheckout:
             cwd=self._destination,
             env=environment,
         )
+
+
+_SUBCOMMANDS = ("init", "remote", "fetch", "rev-parse", "for-each-ref", "ls-tree", "checkout")
+
+
+def _subcommand(args: tuple[str, ...]) -> str:
+    """Name the Git step in an error, from a fixed vocabulary: arguments may carry URLs."""
+
+    return next((arg for arg in args if arg in _SUBCOMMANDS), "git")
 
 
 def _kill_group(process: subprocess.Popen[bytes]) -> None:

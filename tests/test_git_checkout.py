@@ -64,7 +64,8 @@ def test_private_checkout_fetches_remote_tracking_ref_with_strict_ssh(tmp_path: 
     assert sha == "a" * 40
     fetch, environment = runner.calls[2]
     assert fetch[:3] == ("git", "--no-replace-objects", "fetch")
-    assert "--filter=blob:limit=1048576" in fetch
+    assert "--depth=1" in fetch
+    assert not any(argument.startswith("--filter") for argument in fetch)
     assert "StrictHostKeyChecking=yes" in environment["GIT_SSH_COMMAND"]
     assert environment["GIT_ALLOW_PROTOCOL"] == "ssh"
     assert environment["GIT_CONFIG_GLOBAL"] == "/dev/null"
@@ -360,4 +361,15 @@ def test_include_paths_are_validated(tmp_path: Path, include: tuple[str, ...]) -
             destination=tmp_path / "checkout",
             bearer_token=lambda: "token",
             include=include,
+        )
+
+
+def test_failed_git_step_is_named_without_its_arguments(tmp_path: Path) -> None:
+    runner = BoundedGitRunner(timeout_seconds=10)
+
+    with pytest.raises(GitCheckoutError, match=r"^Git command failed \(git, exit 3\)$"):
+        runner.run(
+            (sys.executable, "-c", "import sys; sys.exit(3)", "https://secret.example/repo"),
+            cwd=tmp_path,
+            env=dict(os.environ),
         )

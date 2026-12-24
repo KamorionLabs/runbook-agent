@@ -29,6 +29,7 @@ from typing import Any
 from runbook_agent.runtime.azure_devops import AZURE_DEVOPS_SCOPE
 from runbook_agent.runtime.config import ConfigurationError
 from runbook_agent.runtime.entra import TokenCredential, bearer_provider
+from runbook_agent.runtime.errors import failure
 from runbook_agent.runtime.git_checkout import GitRunner, PrivateGitCheckout
 from runbook_agent.runtime.handle_entrypoint import (
     HandleConfig,
@@ -120,7 +121,7 @@ def main(
         sha = checkout(config, credential)
     except Exception as exc:
         print(
-            json.dumps({"status": "error", "reason": type(exc).__name__, "deferred": defer}),
+            json.dumps(failure(exc, deferred=defer)),
             file=sys.stderr,
         )
         if not defer:

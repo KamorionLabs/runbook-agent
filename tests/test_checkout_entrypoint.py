@@ -146,6 +146,7 @@ def test_main_reports_errors_without_details(
         "status": "error",
         "reason": "ConfigurationError",
         "deferred": False,
+        "detail": "configuration is invalid",
     }
 
 
@@ -172,6 +173,7 @@ def test_deferred_failure_empties_the_checkout_and_exits_zero(
         "status": "error",
         "reason": "GitCheckoutError",
         "deferred": True,
+        "detail": "Git command failed",
     }
 
 
