@@ -19,7 +19,7 @@ from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
 from urllib.request import ProxyHandler, Request, build_opener
 
-from runbook_agent.agent.ports import PullRequestInfo, PullRequestState, ReviewVote
+from runbook_agent.agent.ports import AdapterError, PullRequestInfo, PullRequestState, ReviewVote
 from runbook_agent.runtime.fresh_http import _NoRedirect
 from runbook_agent.security import contains_sensitive_material
 
@@ -48,7 +48,7 @@ _THREAD_OPEN = frozenset({"active", "pending"})
 _THREAD_ACTIVE, _THREAD_CLOSED = 1, 4
 
 
-class AzureDevOpsError(RuntimeError):
+class AzureDevOpsError(AdapterError):
     """Controlled failure. Messages never include repository content."""
 
 
@@ -312,7 +312,7 @@ class AzureDevOpsPullRequests:
             },
         )
         if response.status not in {200, 201}:
-            raise AzureDevOpsError("comment was not created")
+            raise AzureDevOpsError(f"comment was not created (HTTP {response.status})")
 
     async def vote(self, object_id: str, vote: ReviewVote) -> None:
         project, repository, number = _parse(object_id)
@@ -324,7 +324,7 @@ class AzureDevOpsPullRequests:
             json_body={"vote": value},
         )
         if response.status != 200 or not isinstance(response.body, Mapping):
-            raise AzureDevOpsError("vote was not recorded")
+            raise AzureDevOpsError(f"vote was not recorded (HTTP {response.status})")
         if response.body.get("vote") != value:
             raise AzureDevOpsError("vote was not persisted")
 
@@ -359,7 +359,7 @@ class AzureDevOpsPullRequests:
         if response.status == 404:
             return ""
         if response.status != 200 or not isinstance(response.body, Mapping):
-            raise AzureDevOpsError("file content request failed")
+            raise AzureDevOpsError(f"file content request failed (HTTP {response.status})")
         metadata = response.body.get("contentMetadata")
         if isinstance(metadata, Mapping) and metadata.get("isBinary"):
             return None
@@ -373,7 +373,7 @@ class AzureDevOpsPullRequests:
                 await asyncio.sleep(delay)
                 continue
             if response.status != 200 or not isinstance(response.body, Mapping):
-                raise AzureDevOpsError("Azure DevOps request failed")
+                raise AzureDevOpsError(f"Azure DevOps request failed (HTTP {response.status})")
             return response.body
         raise AzureDevOpsError("retry budget exhausted")
 
