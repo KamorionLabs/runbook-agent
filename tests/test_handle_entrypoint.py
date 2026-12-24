@@ -372,6 +372,7 @@ def test_a_failure_before_receiving_backs_off(
         "status": "error",
         "phase": "startup",
         "reason": "ConfigurationError",
+        "detail": "identity unavailable",
     }
 
 

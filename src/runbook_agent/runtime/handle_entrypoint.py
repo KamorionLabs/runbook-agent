@@ -48,6 +48,7 @@ from runbook_agent.runtime.entra import (
     bearer_provider,
     entra_credential,
 )
+from runbook_agent.runtime.errors import failure
 from runbook_agent.runtime.knowledge import LocalKnowledge
 from runbook_agent.runtime.pending import PendingStore
 from runbook_agent.runtime.storage import ClaimStore, ObjectAuditStore, ObjectStore
@@ -561,7 +562,7 @@ def main(
         message = clients.queue.receive_one()
     except Exception as exc:
         print(
-            json.dumps({"status": "error", "phase": "startup", "reason": type(exc).__name__}),
+            json.dumps(failure(exc, phase="startup")),
             file=sys.stderr,
         )
         sleep(_backoff(environment))
@@ -581,7 +582,7 @@ def main(
         disposition = asyncio.run(handler.handle_one())
     except Exception as exc:
         print(
-            json.dumps({"status": "error", "phase": "handling", "reason": type(exc).__name__}),
+            json.dumps(failure(exc, phase="handling")),
             file=sys.stderr,
         )
         return 1
