@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Protocol
 
 from pydantic import BaseModel, Field
-from pydantic_ai import Agent, DeferredToolRequests, DeferredToolResults, ToolDenied
+from pydantic_ai import Agent, DeferredToolRequests, DeferredToolResults, ModelRetry, ToolDenied
 from pydantic_ai.capabilities import Caching
+from pydantic_ai.exceptions import OutputRetriesExceeded
 from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter
 from pydantic_ai.usage import UsageLimits
 
@@ -231,6 +233,23 @@ class AgentExecutor:
             capabilities=[Caching()],
             retries=1,
         )
+
+        @agent.output_validator
+        def _steps_in_order(
+            output: AgentReport | DeferredToolRequests,
+        ) -> AgentReport | DeferredToolRequests:
+            reported = (
+                [result.step for result in output.steps]
+                if isinstance(output, AgentReport)
+                else None
+            )
+            if reported is not None and runbook.steps and reported != list(runbook.steps):
+                raise ModelRetry(
+                    "Report every runbook step once, in this order, with exactly this text: "
+                    + json.dumps(list(runbook.steps))
+                )
+            return output
+
         try:
             result = await asyncio.wait_for(
                 agent.run(
@@ -245,6 +264,10 @@ class AgentExecutor:
             )
         except (ExecutionRefusedError, ToolRefusedError, AlreadyReviewedError):
             raise
+        except OutputRetriesExceeded as error:
+            raise ExecutionRefusedError(
+                "report does not list every runbook step in order"
+            ) from error
         except TimeoutError as error:
             raise AgentRunFailedError(
                 "agent run exceeded the runbook timeout", writes_executed=guard.write_count
