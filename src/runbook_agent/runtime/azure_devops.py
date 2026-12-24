@@ -127,6 +127,25 @@ class UrllibAdoTransport:
             raise AzureDevOpsError("Azure DevOps transport failed") from exc
 
 
+_ERROR_CODE = re.compile(r"\b(?:TF|VS)[0-9]{4,6}\b")
+_TYPE_KEY = re.compile(r"[A-Za-z]{1,80}")
+
+
+def _failure(response: HttpResult) -> str:
+    """HTTP status plus Azure DevOps' error code and type key: never the message text."""
+
+    parts = [f"HTTP {response.status}"]
+    body = response.body if isinstance(response.body, Mapping) else {}
+    message = body.get("message")
+    code = _ERROR_CODE.search(message) if isinstance(message, str) else None
+    if code:
+        parts.append(code.group(0))
+    type_key = body.get("typeKey")
+    if isinstance(type_key, str) and _TYPE_KEY.fullmatch(type_key):
+        parts.append(type_key)
+    return " ".join(parts)
+
+
 def _result(status: int, raw: bytes) -> HttpResult:
     if len(raw) > MAX_RESPONSE_BYTES:
         raise AzureDevOpsError("Azure DevOps response is too large")
@@ -312,7 +331,7 @@ class AzureDevOpsPullRequests:
             },
         )
         if response.status not in {200, 201}:
-            raise AzureDevOpsError(f"comment was not created (HTTP {response.status})")
+            raise AzureDevOpsError(f"comment was not created ({_failure(response)})")
 
     async def vote(self, object_id: str, vote: ReviewVote) -> None:
         project, repository, number = _parse(object_id)
@@ -324,7 +343,7 @@ class AzureDevOpsPullRequests:
             json_body={"vote": value},
         )
         if response.status != 200 or not isinstance(response.body, Mapping):
-            raise AzureDevOpsError(f"vote was not recorded (HTTP {response.status})")
+            raise AzureDevOpsError(f"vote was not recorded ({_failure(response)})")
         if response.body.get("vote") != value:
             raise AzureDevOpsError("vote was not persisted")
 
@@ -359,7 +378,7 @@ class AzureDevOpsPullRequests:
         if response.status == 404:
             return ""
         if response.status != 200 or not isinstance(response.body, Mapping):
-            raise AzureDevOpsError(f"file content request failed (HTTP {response.status})")
+            raise AzureDevOpsError(f"file content request failed ({_failure(response)})")
         metadata = response.body.get("contentMetadata")
         if isinstance(metadata, Mapping) and metadata.get("isBinary"):
             return None
@@ -373,7 +392,7 @@ class AzureDevOpsPullRequests:
                 await asyncio.sleep(delay)
                 continue
             if response.status != 200 or not isinstance(response.body, Mapping):
-                raise AzureDevOpsError(f"Azure DevOps request failed (HTTP {response.status})")
+                raise AzureDevOpsError(f"Azure DevOps request failed ({_failure(response)})")
             return response.body
         raise AzureDevOpsError("retry budget exhausted")
 
