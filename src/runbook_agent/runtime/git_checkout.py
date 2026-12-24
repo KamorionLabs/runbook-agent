@@ -246,8 +246,10 @@ class PrivateGitCheckout:
             raise GitCheckoutError("unable to reset ephemeral checkout") from exc
 
     def _git(self, args: tuple[str, ...], environment: dict[str, str]) -> str:
+        """The checkout volume may belong to root (emptyDir): trust this directory only."""
+
         return self._runner.run(
-            ("git", "--no-replace-objects", *args),
+            ("git", "--no-replace-objects", "-c", f"safe.directory={self._destination}", *args),
             cwd=self._destination,
             env=environment,
         )

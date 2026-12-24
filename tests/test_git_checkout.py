@@ -63,7 +63,15 @@ def test_private_checkout_fetches_remote_tracking_ref_with_strict_ssh(tmp_path: 
 
     assert sha == "a" * 40
     fetch, environment = runner.calls[2]
-    assert fetch[:3] == ("git", "--no-replace-objects", "fetch")
+    destination = tmp_path / "checkout"
+    assert fetch[:5] == (
+        "git",
+        "--no-replace-objects",
+        "-c",
+        f"safe.directory={destination}",
+        "fetch",
+    )
+    assert all(args[3] == f"safe.directory={destination}" for args, _ in runner.calls)
     assert "--depth=1" in fetch
     assert not any(argument.startswith("--filter") for argument in fetch)
     assert "StrictHostKeyChecking=yes" in environment["GIT_SSH_COMMAND"]
@@ -75,6 +83,8 @@ def test_private_checkout_fetches_remote_tracking_ref_with_strict_ssh(tmp_path: 
     assert runner.calls[-1][0] == (
         "git",
         "--no-replace-objects",
+        "-c",
+        f"safe.directory={destination}",
         "-c",
         "core.sparseCheckout=true",
         "checkout",
