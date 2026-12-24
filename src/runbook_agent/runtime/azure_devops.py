@@ -24,6 +24,7 @@ from runbook_agent.runtime.fresh_http import _NoRedirect
 from runbook_agent.security import contains_sensitive_material
 
 API_VERSION = "7.1"
+CONNECTION_API_VERSION = "7.1-preview"
 POLICY_API_VERSION = "7.1-preview.1"
 AZURE_DEVOPS_SCOPE = "499b84ac-1321-427f-aa17-267ca6975798/.default"
 MAX_RESPONSE_BYTES = 2_000_000
@@ -156,16 +157,41 @@ def _result(status: int, raw: bytes) -> HttpResult:
 
 
 class AzureDevOpsPullRequests:
-    def __init__(self, transport: AdoTransport, *, reviewer_id: str) -> None:
-        """*reviewer_id* is the agent identity's Azure DevOps id, used for its votes."""
+    def __init__(
+        self,
+        transport: AdoTransport,
+        *,
+        reviewer_id: str | None = None,
+        actor_ids: frozenset[str] = frozenset(),
+    ) -> None:
+        """The agent votes as the identity its token authenticates, read from connectionData.
 
-        if not re.fullmatch(_GUID, reviewer_id):
+        A configured *reviewer_id*, and *actor_ids* when given, must name that identity:
+        a mismatch fails the run before any write instead of at the vote."""
+
+        if reviewer_id is not None and not re.fullmatch(_GUID, reviewer_id):
             raise ValueError("reviewer id is invalid")
         self._transport = transport
-        self._reviewer_id = reviewer_id
+        self._configured_reviewer_id = reviewer_id
+        self._actor_ids = actor_ids
+        self._reviewer_id: str | None = None
+
+    async def identity(self) -> str:
+        if self._reviewer_id is None:
+            data = await self._get("/_apis/connectionData", {"api-version": CONNECTION_API_VERSION})
+            identity = _plain(_mapping(data.get("authenticatedUser")).get("id"))
+            if not re.fullmatch(_GUID, identity):
+                raise AzureDevOpsError("authenticated identity id is invalid")
+            if self._configured_reviewer_id not in (None, identity):
+                raise AzureDevOpsError("configured reviewer_id is not the authenticated identity")
+            if self._actor_ids and identity not in self._actor_ids:
+                raise AzureDevOpsError("agent_actor_ids do not include the authenticated identity")
+            self._reviewer_id = identity
+        return self._reviewer_id
 
     async def info(self, object_id: str) -> PullRequestInfo:
         project, repository, number = _parse(object_id)
+        await self.identity()
         pull_request = await self._get(
             f"/{project}/_apis/git/repositories/{repository}/pullrequests/{number}"
         )
@@ -336,10 +362,11 @@ class AzureDevOpsPullRequests:
     async def vote(self, object_id: str, vote: ReviewVote) -> None:
         project, repository, number = _parse(object_id)
         value = _VOTES[ReviewVote(vote)]
+        reviewer_id = await self.identity()
         response = await self._transport.request(
             "PUT",
             f"/{project}/_apis/git/repositories/{repository}/pullRequests/{number}"
-            f"/reviewers/{self._reviewer_id}",
+            f"/reviewers/{reviewer_id}",
             json_body={"vote": value},
         )
         if response.status != 200 or not isinstance(response.body, Mapping):

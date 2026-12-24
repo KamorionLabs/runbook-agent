@@ -483,7 +483,8 @@ def compose(
                 config.azure_devops["organization_url"],
                 bearer_provider(clients.entra, AZURE_DEVOPS_SCOPE),
             ),
-            reviewer_id=config.azure_devops["reviewer_id"],
+            reviewer_id=config.azure_devops.get("reviewer_id"),
+            actor_ids=config.agent_actor_ids,
         )
 
     cloud = kubernetes = None

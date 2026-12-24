@@ -108,6 +108,9 @@ class FakeAdo:
         json_body: object = None,
     ) -> HttpResult:
         self.calls.append((method, path, params, json_body))
+        if path == "/_apis/connectionData":
+            assert params is not None and params["api-version"] == "7.1-preview"
+            return HttpResult(200, {"authenticatedUser": {"id": REVIEWER}})
         if path == f"{BASE}/pullrequests/7":
             return HttpResult(
                 200,
@@ -237,7 +240,9 @@ def test_ado_comments_open_or_resolved_and_votes() -> None:
         "status": 1,
     }
     assert ado.calls[1][3]["status"] == 4  # type: ignore[index]
-    assert [call[3] for call in ado.calls[2:]] == [{"vote": -5}, {"vote": 10}]
+    votes = [call[3] for call in ado.calls[2:] if call[0] == "PUT"]
+    assert votes == [{"vote": -5}, {"vote": 10}]
+    assert [call[1] for call in ado.calls].count("/_apis/connectionData") == 1
     with pytest.raises(ValueError):
         asyncio.run(adapter.vote(PR, "merge"))  # type: ignore[arg-type]
     with pytest.raises(AzureDevOpsError):
@@ -311,6 +316,8 @@ def test_a_refused_vote_names_the_status_code_and_type_but_not_the_message() -> 
             params: Mapping[str, str] | None = None,
             json_body: object = None,
         ) -> HttpResult:
+            if path == "/_apis/connectionData":
+                return HttpResult(200, {"authenticatedUser": {"id": REVIEWER}})
             return HttpResult(
                 400,
                 {
@@ -327,3 +334,17 @@ def test_a_refused_vote_names_the_status_code_and_type_but_not_the_message() -> 
     assert str(failure.value) == (
         "vote was not recorded (HTTP 400 TF401181 InvalidArgumentValueException)"
     )
+
+
+def test_the_vote_uses_the_authenticated_identity_and_a_wrong_configured_id_fails_early() -> None:
+    ado = FakeAdo()
+    asyncio.run(AzureDevOpsPullRequests(ado).vote(PR, ReviewVote.APPROVE))
+    assert [call[1] for call in ado.calls][-1] == f"{BASE}/pullRequests/7/reviewers/{REVIEWER}"
+
+    storage_key = "33333333-3333-4333-3333-333333333333"
+    for adapter in (
+        AzureDevOpsPullRequests(FakeAdo(), reviewer_id=storage_key),
+        AzureDevOpsPullRequests(FakeAdo(), actor_ids=frozenset({storage_key})),
+    ):
+        with pytest.raises(AzureDevOpsError, match="authenticated identity"):
+            asyncio.run(adapter.info(PR))
