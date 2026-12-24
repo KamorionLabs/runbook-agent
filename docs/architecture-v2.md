@@ -237,7 +237,7 @@ agent's own tools never write the runbook path or the decision records.
   "agent_actor_ids": ["<agent id in Freshservice>", "<agent id in Azure DevOps>"],
   "entra": {"mode": "aws-outbound-federation", "tenant_id": "<tenant>", "client_id": "<app>"},
   "freshservice": {"base_url": "https://<domain>.freshservice.com", "api_key_file": "/var/run/secrets/fresh/api-key", "statuses": {"pending": 3}},
-  "azure_devops": {"organization_url": "https://dev.azure.com/<org>", "reviewer_id": "<agent identity id>"},
+  "azure_devops": {"organization_url": "https://dev.azure.com/<org>"},
   "pull_requests": {"approve": {"authors": ["<login>"], "target_branches": ["main"]}}
 }
 ```

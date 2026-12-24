@@ -64,7 +64,8 @@ agent:
   entra: {}
   # freshservice: {base_url: https://<domain>.freshservice.com, statuses: {pending: 3}}
   freshservice: {}
-  # azure_devops: {organization_url: https://dev.azure.com/<org>, reviewer_id: <id>}
+  # azure_devops: {organization_url: https://dev.azure.com/<org>}  (reviewer_id optional: the
+  # agent votes as the identity its token authenticates, and fails early if they differ)
   azure_devops: {}
   # Pull requests the agent may approve, whatever the forge. Empty: it never approves.
   # Every non-empty list must match: authors (id or login), repositories and
