@@ -299,3 +299,31 @@ def test_ado_transport_pins_the_organization() -> None:
         asyncio.run(transport.request("DELETE", f"{BASE}/x"))
     with pytest.raises(ValueError):
         asyncio.run(transport.request("GET", "/../other"))
+
+
+def test_a_refused_vote_names_the_status_code_and_type_but_not_the_message() -> None:
+    class Refusing:
+        async def request(
+            self,
+            method: str,
+            path: str,
+            *,
+            params: Mapping[str, str] | None = None,
+            json_body: object = None,
+        ) -> HttpResult:
+            return HttpResult(
+                400,
+                {
+                    "message": "TF401181: secret repository text from main.tf",
+                    "typeKey": "InvalidArgumentValueException",
+                },
+            )
+
+    adapter = AzureDevOpsPullRequests(Refusing(), reviewer_id=REVIEWER)
+
+    with pytest.raises(AzureDevOpsError) as failure:
+        asyncio.run(adapter.vote(PR, ReviewVote.WAIT_FOR_AUTHOR))
+
+    assert str(failure.value) == (
+        "vote was not recorded (HTTP 400 TF401181 InvalidArgumentValueException)"
+    )
