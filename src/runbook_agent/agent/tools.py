@@ -247,7 +247,10 @@ def build_tools(
         guard.authorize("knowledge.read", {"path": path})
         if not is_decision_record_path(path):
             raise ToolRefusedError("knowledge path is invalid")
-        content = await knowledge.read(path)
+        try:
+            content = await knowledge.read(path)
+        except ReadRefusedError as error:
+            return f"Refused: {error}"
         return content[:MAX_KNOWLEDGE_CHARACTERS]
 
     functions: dict[str, Callable[..., Any]] = {

@@ -5,12 +5,13 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
+from runbook_agent.agent.ports import ReadRefusedError
 from runbook_agent.runbook_policy import is_decision_record_path
 
 MAX_FILE_BYTES = 200_000
 
 
-class KnowledgeReadError(RuntimeError):
+class KnowledgeReadError(ReadRefusedError):
     """The path is outside the checkout, missing or too large. Never echoes content."""
 
 
