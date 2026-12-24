@@ -32,6 +32,19 @@ _MAX_TREE_LISTING_BYTES = 4_194_304
 _GIT_TIMEOUT_SECONDS = 30.0
 
 
+def _repository_top(path: Path) -> Path:
+    """The working tree that holds ``path``: the only directory Git is told to trust.
+
+    The checkout volume may belong to root (an emptyDir) while the agent runs as another
+    user, and Git then refuses the repository as of dubious ownership.
+    """
+
+    for candidate in (path, *path.parents):
+        if (candidate / ".git").exists():
+            return candidate
+    return path
+
+
 class RunbookValidationError(ValueError):
     """Raised when a Markdown runbook violates the supported schema."""
 
@@ -170,6 +183,8 @@ class LocalMarkdownRunbookRepository:
                 [
                     "git",
                     "--no-replace-objects",
+                    "-c",
+                    f"safe.directory={_repository_top(cwd)}",
                     "-C",
                     str(cwd),
                     *args,

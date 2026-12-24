@@ -577,3 +577,29 @@ def test_without_a_commit_refuses_an_unpublished_checkout(tmp_path: Path) -> Non
                 commit_sha=None,
             ).snapshot()
         )
+
+
+def test_git_trusts_only_the_working_tree_of_the_runbooks(tmp_path: Path) -> None:
+    (tmp_path / "runbooks").mkdir()
+    subprocess.run(["git", "init", "--quiet"], cwd=tmp_path, check=True)
+
+    assert markdown_adapter._repository_top(tmp_path / "runbooks") == tmp_path
+    assert markdown_adapter._repository_top(tmp_path) == tmp_path
+
+
+def test_reads_a_checkout_owned_by_another_user(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "estimate.md").write_text(_runbook_text("owned-by-root"))
+    commit_all(tmp_path)
+    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+
+    snapshot = asyncio.run(
+        LocalMarkdownRunbookRepository(
+            tmp_path,
+            repository="https://example.invalid/fixtures/runbooks.git",
+            commit_sha=None,
+        ).snapshot()
+    )
+
+    assert snapshot.runbooks[0].name == "owned-by-root"
