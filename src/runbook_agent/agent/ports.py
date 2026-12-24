@@ -80,6 +80,10 @@ class KnowledgePort(Protocol):
         ...
 
 
+class AdapterError(RuntimeError):
+    """An adapter failure whose message names the step, never the content: safe to log."""
+
+
 class ReadRefusedError(RuntimeError):
     """A read the adapter refuses; the message is safe to show the model."""
 

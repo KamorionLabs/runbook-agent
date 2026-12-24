@@ -16,6 +16,7 @@ from pydantic_ai.usage import UsageLimits
 
 from runbook_agent.agent.guard import MAX_TOOL_CALLS, ToolCallRecord, ToolGuard, ToolRefusedError
 from runbook_agent.agent.ports import (
+    AdapterError,
     CloudReadPort,
     KnowledgePort,
     KubernetesReadPort,
@@ -41,6 +42,7 @@ if TYPE_CHECKING:
 
 MAX_DECISION_RECORD_CHARACTERS = 200_000
 MAX_MODEL_REQUESTS = 30
+MAX_FAILURE_DETAIL = 200
 
 _OBJECT_TYPES_BY_CAPABILITY = {
     TICKET_HANDLE: frozenset({TicketObjectType.ITSM_TICKET}),
@@ -248,9 +250,10 @@ class AgentExecutor:
                 "agent run exceeded the runbook timeout", writes_executed=guard.write_count
             ) from error
         except Exception as error:
-            raise AgentRunFailedError(
-                f"agent run failed: {type(error).__name__}", writes_executed=guard.write_count
-            ) from error
+            reason = f"agent run failed: {type(error).__name__}"
+            if isinstance(error, AdapterError) and str(error):
+                reason += f": {str(error)[:MAX_FAILURE_DETAIL]}"
+            raise AgentRunFailedError(reason, writes_executed=guard.write_count) from error
 
         output = result.output
         usage = result.usage
